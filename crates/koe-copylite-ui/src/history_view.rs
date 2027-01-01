@@ -8,6 +8,7 @@ use libadwaita as adw;
 use crate::assets::{HEADER_STACK_SVG, header_icon_color, image_from_svg, update_image_svg};
 use crate::card::{CardCallbacks, CardHandles, build_card};
 use crate::popup::clear_box_children;
+use crate::thumbnail::ThumbnailCache;
 use crate::{ThemeSyncHandle, apply_theme_class, ensure_css_loaded};
 
 #[derive(Clone)]
@@ -31,6 +32,7 @@ pub struct ClipboardHistoryView {
     empty_label: gtk4::Label,
     callbacks: HistoryViewCallbacks,
     cards: RefCell<Vec<CardHandles>>,
+    thumbnail_cache: RefCell<ThumbnailCache>,
     theme_sync: RefCell<Option<ThemeSyncHandle>>,
 }
 
@@ -152,6 +154,7 @@ impl ClipboardHistoryView {
             empty_label,
             callbacks,
             cards: RefCell::new(Vec::new()),
+            thumbnail_cache: RefCell::new(ThumbnailCache::new()),
             theme_sync: RefCell::new(None),
         });
 
@@ -161,7 +164,7 @@ impl ClipboardHistoryView {
 
     fn connect_theme_sync(self: &Rc<Self>, style_manager: &adw::StyleManager) {
         let weak = Rc::downgrade(self);
-        let handler_id = style_manager.connect_dark_notify(move |mgr| {
+        let handle = ThemeSyncHandle::connect(style_manager, move |mgr| {
             let Some(view) = weak.upgrade() else {
                 return;
             };
@@ -173,12 +176,11 @@ impl ClipboardHistoryView {
                 header_icon_color(is_dark),
             );
             for card in view.cards.borrow().iter() {
-                card.update_theme(is_dark);
+                card.update_theme(mgr);
             }
         });
 
-        *self.theme_sync.borrow_mut() =
-            Some(ThemeSyncHandle::new(style_manager.clone(), handler_id));
+        *self.theme_sync.borrow_mut() = Some(handle);
     }
 
     pub fn widget(&self) -> &gtk4::Box {
@@ -189,7 +191,8 @@ impl ClipboardHistoryView {
         clear_box_children(&self.pinned_list);
         clear_box_children(&self.recent_list);
 
-        let is_dark = adw::StyleManager::default().is_dark();
+        let style_manager = adw::StyleManager::default();
+        let mut cache = self.thumbnail_cache.borrow_mut();
         let card_callbacks = CardCallbacks {
             on_activate: self.callbacks.on_activate.clone(),
             on_toggle_pin: self.callbacks.on_toggle_pin.clone(),
@@ -199,15 +202,16 @@ impl ClipboardHistoryView {
         let mut new_cards = Vec::with_capacity(grouped.pinned.len() + grouped.recent.len());
 
         for item in &grouped.pinned {
-            let card = build_card(item, is_dark, true, &card_callbacks);
+            let card = build_card(item, &style_manager, &mut cache, true, &card_callbacks);
             self.pinned_list.append(&card.root);
             new_cards.push(card);
         }
         for item in &grouped.recent {
-            let card = build_card(item, is_dark, true, &card_callbacks);
+            let card = build_card(item, &style_manager, &mut cache, true, &card_callbacks);
             self.recent_list.append(&card.root);
             new_cards.push(card);
         }
+        drop(cache);
 
         let has_pinned = !grouped.pinned.is_empty();
         let has_recent = !grouped.recent.is_empty();

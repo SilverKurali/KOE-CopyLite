@@ -3,6 +3,7 @@ mod card;
 pub mod history_view;
 pub mod lifecycle;
 pub mod popup;
+pub mod thumbnail;
 
 use std::sync::Once;
 
@@ -11,14 +12,18 @@ use libadwaita as adw;
 
 pub use assets::{
     HEADER_STACK_SVG, PIN_FILLED_SVG, PIN_OUTLINE_SVG, default_pin_accent_color,
-    header_icon_color, image_from_svg, pin_outline_color, rgba_to_hex, texture_from_svg,
-    tint_svg, update_image_svg,
+    header_icon_color, image_from_svg, pin_outline_color, resolve_accent_hex, rgba_to_hex,
+    texture_from_svg, tint_svg, update_image_svg,
 };
 pub use history_view::{ClipboardHistoryView, HistoryViewCallbacks};
 pub use lifecycle::{
     BLUR_HIDE_GRACE, NavigationState, PopupLifecycleGuard, flattened_item_ids, item_id_at,
 };
 pub use popup::{ClipboardPopupWindow, PopupCallbacks};
+pub use thumbnail::{
+    BoundedCache, THUMB_BOX_HEIGHT, THUMB_BOX_WIDTH, THUMB_MAX_DIM, THUMBNAIL_CACHE_CAPACITY,
+    thumbnail_decode_size,
+};
 
 const STYLE_CSS: &str = include_str!("style.css");
 
@@ -55,21 +60,50 @@ pub(crate) fn apply_theme_class(widget: &impl IsA<gtk4::Widget>, is_dark: bool) 
 
 pub(crate) struct ThemeSyncHandle {
     style_manager: adw::StyleManager,
-    handler_id: Option<glib::SignalHandlerId>,
+    handler_ids: Vec<glib::SignalHandlerId>,
 }
 
 impl ThemeSyncHandle {
-    pub(crate) fn new(style_manager: adw::StyleManager, handler_id: glib::SignalHandlerId) -> Self {
+    pub(crate) fn connect(
+        style_manager: &adw::StyleManager,
+        on_change: impl Fn(&adw::StyleManager) + 'static,
+    ) -> Self {
+        let cb = std::rc::Rc::new(on_change);
+        let mut handler_ids = Vec::with_capacity(2);
+
+        {
+            let cb = cb.clone();
+            handler_ids.push(style_manager.connect_dark_notify(move |mgr| cb(mgr)));
+        }
+
+        // Subscribe to Libadwaita 1.6+ accent-color notifications dynamically while
+        // keeping Cargo's feature floor at `v1_4`.
+        if style_manager.find_property("accent-color-rgba").is_some() {
+            let cb = cb.clone();
+            handler_ids.push(
+                style_manager.connect_notify_local(Some("accent-color-rgba"), move |mgr, _| {
+                    cb(mgr);
+                }),
+            );
+        } else if style_manager.find_property("accent-color").is_some() {
+            let cb = cb.clone();
+            handler_ids.push(
+                style_manager.connect_notify_local(Some("accent-color"), move |mgr, _| {
+                    cb(mgr);
+                }),
+            );
+        }
+
         Self {
-            style_manager,
-            handler_id: Some(handler_id),
+            style_manager: style_manager.clone(),
+            handler_ids,
         }
     }
 }
 
 impl Drop for ThemeSyncHandle {
     fn drop(&mut self) {
-        if let Some(id) = self.handler_id.take() {
+        for id in self.handler_ids.drain(..) {
             self.style_manager.disconnect(id);
         }
     }
@@ -104,6 +138,29 @@ mod tests {
             "style.css parse errors: {:?}",
             errors.borrow()
         );
+        assert!(
+            STYLE_CSS.contains(".koe-clip-history-view.dark .koe-clip-card:focus-within"),
+            "missing dark :focus-within rule for ClipboardHistoryView"
+        );
+        assert!(
+            STYLE_CSS.contains(".koe-clip-history-view.light .koe-clip-card:focus-within"),
+            "missing light :focus-within rule for ClipboardHistoryView"
+        );
+        assert!(
+            STYLE_CSS.contains(".koe-clip-action-btn:focus-visible"),
+            "missing :focus-visible ring for action buttons in ClipboardHistoryView"
+        );
+
+        // Verify live AdwStyleManager accent lookup & ThemeSyncHandle connect/drop
+        // in the same GTK-initialized test thread so parallel unit tests never race init.
+        if adw::init().is_ok() {
+            let mgr = adw::StyleManager::default();
+            let accent = resolve_accent_hex(&mgr, mgr.is_dark());
+            assert_eq!(accent.len(), 7, "accent hex should be #rrggbb: {accent}");
+            assert!(accent.starts_with('#'), "accent hex should start with #");
+            let sync = ThemeSyncHandle::connect(&mgr, |_| {});
+            drop(sync);
+        }
     }
 
     #[test]

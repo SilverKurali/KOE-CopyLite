@@ -1,12 +1,15 @@
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk4::{gdk, gio, glib, pango, prelude::*};
+use gtk4::{glib, pango, prelude::*};
 use koe_copylite_core::{ClipboardContent, ClipboardItem, text_preview};
+use libadwaita as adw;
 
 use crate::assets::{
-    PIN_FILLED_SVG, PIN_OUTLINE_SVG, default_pin_accent_color, image_from_svg, pin_outline_color,
+    PIN_FILLED_SVG, PIN_OUTLINE_SVG, image_from_svg, pin_outline_color, resolve_accent_hex,
     rgba_to_hex, update_image_svg,
 };
+use crate::thumbnail::ThumbnailCache;
 
 #[derive(Clone)]
 pub(crate) struct CardCallbacks {
@@ -21,6 +24,7 @@ pub(crate) struct CardHandles {
     pinned: bool,
     pin_btn: gtk4::Button,
     pin_icon: gtk4::Image,
+    last_pin_hex: Rc<RefCell<String>>,
 }
 
 impl CardHandles {
@@ -32,42 +36,85 @@ impl CardHandles {
         }
     }
 
-    pub fn update_theme(&self, is_dark: bool) {
+    pub fn update_theme(&self, style_manager: &adw::StyleManager) {
+        let is_dark = style_manager.is_dark();
         if self.pinned {
-            update_image_svg(
-                &self.pin_icon,
-                PIN_FILLED_SVG,
-                default_pin_accent_color(is_dark),
-            );
-            refresh_pinned_icon_on_next_tick(&self.pin_btn, &self.pin_icon);
+            // Apply live StyleManager accent color (never hardcoded blue on Adwaita 1.6+),
+            // then reconcile against the post-restyle widget CSS `@accent_color`.
+            let target = resolve_accent_hex(style_manager, is_dark);
+            apply_pin_svg_if_changed(&self.pin_icon, PIN_FILLED_SVG, &self.last_pin_hex, &target);
+            schedule_css_accent_sync(&self.pin_btn, &self.pin_icon, &self.last_pin_hex);
         } else {
-            update_image_svg(&self.pin_icon, PIN_OUTLINE_SVG, pin_outline_color(is_dark));
+            apply_pin_svg_if_changed(
+                &self.pin_icon,
+                PIN_OUTLINE_SVG,
+                &self.last_pin_hex,
+                pin_outline_color(is_dark),
+            );
         }
     }
 }
 
-fn refresh_pinned_icon_on_next_tick(pin_btn: &gtk4::Button, pin_icon: &gtk4::Image) {
-    let btn_weak = pin_btn.downgrade();
+fn apply_pin_svg_if_changed(
+    pin_icon: &gtk4::Image,
+    svg: &str,
+    last_hex: &RefCell<String>,
+    new_hex: &str,
+) {
+    if last_hex.borrow().eq_ignore_ascii_case(new_hex) {
+        return;
+    }
+    update_image_svg(pin_icon, svg, new_hex);
+    *last_hex.borrow_mut() = new_hex.to_owned();
+}
+
+fn sync_pin_from_widget_color(
+    btn: &gtk4::Button,
+    icon: &gtk4::Image,
+    last_hex: &RefCell<String>,
+) {
+    if !btn.is_realized() {
+        return;
+    }
+    let color = btn.color();
+    if color.alpha() > 0.0 {
+        let hex = rgba_to_hex(color);
+        apply_pin_svg_if_changed(icon, PIN_FILLED_SVG, last_hex, &hex);
+    }
+}
+
+fn schedule_css_accent_sync(
+    pin_btn: &gtk4::Button,
+    pin_icon: &gtk4::Image,
+    last_hex: &Rc<RefCell<String>>,
+) {
     let icon_weak = pin_icon.downgrade();
-    glib::idle_add_local_once(move || {
-        let (Some(btn), Some(icon)) = (btn_weak.upgrade(), icon_weak.upgrade()) else {
-            return;
-        };
-        if btn.is_realized() {
-            let color = btn.color();
-            if color.alpha() > 0.0 {
-                update_image_svg(&icon, PIN_FILLED_SVG, &rgba_to_hex(color));
-            }
+    let last_hex = last_hex.clone();
+    // Wait until the frame after CSS restyle so `btn.color()` reflects the updated
+    // `@accent_color` for the new dark/light or accent preference without flashing.
+    let remaining_ticks = Cell::new(2u8);
+    pin_btn.add_tick_callback(move |btn, _| {
+        let left = remaining_ticks.get().saturating_sub(1);
+        remaining_ticks.set(left);
+        if left > 0 {
+            return glib::ControlFlow::Continue;
         }
+        if let Some(icon) = icon_weak.upgrade() {
+            sync_pin_from_widget_color(btn, &icon, &last_hex);
+        }
+        glib::ControlFlow::Break
     });
+    pin_btn.queue_draw();
 }
 
 pub(crate) fn build_card(
     item: &ClipboardItem,
-    is_dark: bool,
+    style_manager: &adw::StyleManager,
+    thumbnail_cache: &mut ThumbnailCache,
     allow_body_focus: bool,
     callbacks: &CardCallbacks,
 ) -> CardHandles {
+    let is_dark = style_manager.is_dark();
     let item_id = item.id;
     let pinned = item.pinned;
 
@@ -109,12 +156,9 @@ pub(crate) fn build_card(
                 .css_classes(["koe-clip-image-frame"])
                 .build();
 
-            let loaded_texture = path
-                .is_file()
-                .then(|| gdk::Texture::from_file(&gio::File::for_path(path)).ok())
-                .flatten();
-
-            if let Some(texture) = loaded_texture {
+            if let Some(texture) =
+                thumbnail_cache.load_or_get(&item.content_hash, path, *width, *height)
+            {
                 let picture = gtk4::Picture::builder()
                     .paintable(&texture)
                     .content_fit(gtk4::ContentFit::Cover)
@@ -168,13 +212,18 @@ pub(crate) fn build_card(
     let (pin_svg, pin_color, pin_tooltip) = if pinned {
         (
             PIN_FILLED_SVG,
-            default_pin_accent_color(is_dark),
+            resolve_accent_hex(style_manager, is_dark),
             "取消固定",
         )
     } else {
-        (PIN_OUTLINE_SVG, pin_outline_color(is_dark), "固定")
+        (
+            PIN_OUTLINE_SVG,
+            pin_outline_color(is_dark).to_owned(),
+            "固定",
+        )
     };
-    let pin_icon = image_from_svg(pin_svg, pin_color, 14);
+    let pin_icon = image_from_svg(pin_svg, &pin_color, 14);
+    let last_pin_hex = Rc::new(RefCell::new(pin_color));
     let pin_btn = gtk4::Button::builder()
         .child(&pin_icon)
         .width_request(30)
@@ -188,12 +237,10 @@ pub(crate) fn build_card(
     if pinned {
         pin_btn.add_css_class("pinned");
         let icon_weak = pin_icon.downgrade();
+        let last_hex = last_pin_hex.clone();
         pin_btn.connect_realize(move |btn| {
-            let color = btn.color();
-            if color.alpha() > 0.0
-                && let Some(icon) = icon_weak.upgrade()
-            {
-                update_image_svg(&icon, PIN_FILLED_SVG, &rgba_to_hex(color));
+            if let Some(icon) = icon_weak.upgrade() {
+                sync_pin_from_widget_color(btn, &icon, &last_hex);
             }
         });
     }
@@ -232,5 +279,6 @@ pub(crate) fn build_card(
         pinned,
         pin_btn,
         pin_icon,
+        last_pin_hex,
     }
 }

@@ -153,6 +153,22 @@ window.koe-clip-popup-window {
     border-color: alpha(@accent_color, 0.65);
 }
 
+.koe-clip-history-view.dark .koe-clip-card:focus-within {
+    background-color: alpha(@accent_bg_color, 0.22);
+    border-color: alpha(@accent_color, 0.72);
+}
+
+.koe-clip-history-view.light .koe-clip-card:focus-within {
+    background-color: alpha(@accent_bg_color, 0.14);
+    border-color: alpha(@accent_color, 0.65);
+}
+
+.koe-clip-history-view .koe-clip-action-btn:focus-visible,
+.koe-clip-history-view .koe-clip-clear-btn:focus-visible {
+    outline: 2px solid alpha(@accent_color, 0.85);
+    outline-offset: -1px;
+}
+
 .koe-clip-card-body {
     padding: 10px 0 10px 13px;
     min-height: 0;

@@ -1,4 +1,5 @@
-use gtk4::{gdk, glib};
+use gtk4::{gdk, glib, prelude::*};
+use libadwaita as adw;
 use tracing::warn;
 
 /// Choice 3 dual-layer translucent stacked-card monochrome header icon.
@@ -24,6 +25,20 @@ pub fn pin_outline_color(is_dark: bool) -> &'static str {
 
 pub fn default_pin_accent_color(is_dark: bool) -> &'static str {
     if is_dark { "#78aeed" } else { "#1c71d8" }
+}
+
+/// Reads the live GNOME accent color from `AdwStyleManager` at runtime when
+/// Libadwaita 1.6+ properties are available (keeping the crate feature floor at `v1_4`).
+pub fn resolve_accent_hex(style_manager: &adw::StyleManager, is_dark: bool) -> String {
+    if style_manager.find_property("accent-color-rgba").is_some()
+        && let Ok(rgba) = style_manager
+            .property_value("accent-color-rgba")
+            .get::<gdk::RGBA>()
+        && rgba.alpha() > 0.0
+    {
+        return rgba_to_hex(rgba);
+    }
+    default_pin_accent_color(is_dark).to_owned()
 }
 
 pub fn rgba_to_hex(rgba: gdk::RGBA) -> String {
