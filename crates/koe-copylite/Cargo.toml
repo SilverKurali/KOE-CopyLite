@@ -2,7 +2,7 @@
 name = "koe-copylite"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "Standalone Wayland clipboard history popup powered by KOE-CopyLite"
 
 [[bin]]

@@ -2,7 +2,7 @@
 name = "koe-copylite-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "Core SQLite storage, image handling, placement geometry, suppression guard, and protocol helpers for KOE-CopyLite"
 
 [features]

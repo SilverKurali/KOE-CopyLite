@@ -1,21 +1,153 @@
-MIT License
+Koe Strict Non-Commercial License Suite (Koe-Strict-NC-2.0)
+SPDX-License-Identifier: LicenseRef-Koe-Strict-NC-2.0
+Source-Available, Strict Non-Commercial, No-Corporate, No-Redistribution,
+Strong-Copyleft, No-AI-Training & No-Anthropic/No-Capture License
+(NOT an OSI-Approved Open Source License)
 
-Copyright (c) 2027 SilverKurali
+Copyright (c) 2026-2027 SilverKurali
+All rights reserved except as expressly granted below.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+===============================================================================
+MODULAR LICENSE SUITE — MANDATORY INCORPORATION BY REFERENCE
+===============================================================================
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This root LICENSE file and the following four (4) mandatory license schedules
+stored in the `licenses/` directory together form ONE indivisible, legally
+binding agreement (collectively, the "License Suite"):
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+  1. licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md
+     Strict Non-Commercial Use & Blanket Prohibition on For-Profit / Corporate
+     Use (including internal corporate, enterprise, studio, and SaaS use).
+
+  2. licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md
+     Prohibition on Unauthorized Redistribution & Repackaging, plus Stricter-
+     than-GPL/AGPL Strong Copyleft (Corresponding Source disclosure, network
+     interaction disclosure, attribution/CMI lock, no patent or trademark
+     grant) for any written-authorized or statutory derivative/combined work.
+
+  3. licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md
+     Universal Prohibition on AI/ML Model Training, Fine-Tuning, Distillation,
+     RAG/Embedding Ingestion, Scraping & Text/Data Mining (TDM Opt-Out) by
+     any party worldwide.
+
+  4. licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md
+     Comprehensive Exclusion of Anthropic, PBC, Its Subsidiaries/Partners/
+     Acquisitions, and Conduct-Based "No Capture" AI Labs, with Automatic
+     Change-of-Control Termination.
+
+Every schedule listed above is incorporated herein by reference with the same
+force and effect as if set forth in full in this document. No person or entity
+may detach, omit, alter, waive, or selectively comply with any individual file
+in this License Suite. If any conflict or ambiguity arises among the files of
+this License Suite, the STRICTEST restriction on use, copying, modification,
+distribution, AI ingestion, or entity eligibility shall always control.
+
+===============================================================================
+1. DEFINITIONS
+===============================================================================
+
+(a) "Copyright Holder" means SilverKurali and any designated successor in title.
+
+(b) "Work" means this software, source code, build scripts, packaging scripts,
+    desktop extensions, stylesheets, UI assets, icons, prose, documentation,
+    specifications, benchmarks, tests, datasets, prompts, schemas, tools,
+    configurations, commit history, and all associated files made available
+    under this License Suite.
+
+(c) "Covered Artifact" means the Work, any substantial portion, excerpt, fork,
+    translation, port, package, binary, container image, or direct or indirect
+    modification of the Work, as well as any trained weights, checkpoints,
+    adapters, LoRAs, embeddings, vector/RAG indexes, datasets, synthetic
+    training corpora or outputs, evaluation suites, or benchmarks incorporating
+    or derived from the Work.
+
+(d) "Derivative Work" means any work based upon, incorporating, translating,
+    adapting, patching, extending, statically or dynamically linking with,
+    embedding, or combining with all or any portion of the Work.
+
+(e) "Corresponding Source" means all source code, interface definitions, build
+    and packaging scripts, compilation configurations, installation keys or
+    instructions, and modified assets needed to generate, install, and run a
+    Derivative Work or combined executable from source.
+
+(f) "Excluded Party" means any person, organization, entity, intermediary,
+    automated system, or tool excluded under Schedule 1 (for-profit / corporate
+    use), Schedule 3 (AI/ML training & data mining), or Schedule 4 (Anthropic
+    and Conduct-Based No Capture exclusions).
+
+===============================================================================
+2. STRICTLY LIMITED PERSONAL NON-COMMERCIAL GRANT
+===============================================================================
+
+Subject to full, continuous compliance with this Master License and ALL FOUR
+(4) schedules in `licenses/`, the Copyright Holder hereby grants to any
+non-Excluded natural person (or eligible non-profit academic researcher acting
+strictly within Schedule 1) a limited, revocable, non-exclusive,
+non-transferable, non-sublicensable, royalty-free permission to:
+
+  (i)   view, download, and keep local copies of the Work;
+  (ii)  compile and execute the Work on devices owned or personally controlled
+        by that individual; and
+  (iii) privately modify the Work locally for personal study, personal
+        productivity, or non-commercial academic learning;
+
+STRICTLY AND EXCLUSIVELY for Non-Commercial Personal Purposes as defined in
+Schedule 1 (`licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md`).
+
+NO RIGHT IS GRANTED TO:
+  - use the Work for any Commercial Use or inside any for-profit company or
+    commercial organization (see Schedule 1);
+  - redistribute, mirror, repackage, sublicense, host for third parties, or
+    release modified/forked copies without express prior written consent from
+    the Copyright Holder, and any authorized or statutory derivative MUST
+    comply with AGPL-grade Strong Non-Commercial Copyleft (see Schedule 2);
+  - train, fine-tune, evaluate, scrape, or ingest the Work into any AI/ML
+    model, dataset, or commercial/public RAG index (see Schedule 3); or
+  - grant any right, immunity, or implied license to any Excluded Party
+    (see Schedule 4).
+
+Any use outside the express scope of this Section 2 requires a separate prior
+written commercial or special license signed by the Copyright Holder.
+
+===============================================================================
+3. AUTOMATIC TERMINATION, ZERO CURE FOR PROHIBITED USES & SEVERABILITY
+===============================================================================
+
+(a) Automatic Termination. Any breach of this Master License or any schedule in
+    `licenses/` automatically and immediately terminates all rights granted to
+    the breaching party without prior notice, without affecting compliant
+    unrelated non-Excluded individuals.
+
+(b) Zero Cure Period for Prohibited Uses. There is NO cure period for:
+    (i)   any Commercial Use or prohibited corporate/enterprise use (Schedule 1);
+    (ii)  any unauthorized redistribution, closed-source derivative release,
+          or removal/obscuration of this License Suite or copyright/CMI notices
+          (Schedule 2);
+    (iii) any AI/ML training, fine-tuning, scraping, or TDM violation or
+          anti-laundering circumvention (Schedule 3); or
+    (iv)  any Excluded Party use, pass-through, or Anthropic acquisition /
+          partnership trigger (Schedule 4).
+
+(c) Limited Cure for Bona Fide Technical Breaches Only. A non-Excluded natural
+    person who commits a purely accidental, non-commercial technical oversight
+    (excluding every category in Section 3(b)) and fully remedies it within
+    fifteen (15) calendar days of written notice has prospective personal
+    rights reinstated without excusing prior infringement.
+
+(d) Severability & Maximum Enforceability. If any clause of this License Suite
+    is held invalid or unenforceable in a particular jurisdiction, all
+    remaining clauses and schedules shall remain in full force and effect, and
+    the invalid clause shall be construed to preserve the strictest legally
+    enforceable non-commercial, anti-redistribution, strong-copyleft,
+    anti-AI-training, and entity-exclusion boundaries permitted by law.
+
+===============================================================================
+4. NO WARRANTY & LIMITATION OF LIABILITY
+===============================================================================
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, TITLE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR
+IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE WORK.
