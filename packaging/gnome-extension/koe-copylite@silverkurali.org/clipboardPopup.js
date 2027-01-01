@@ -27,6 +27,10 @@ const PIN_FILLED_SVG =
     '</svg>';
 
 const FADE_DURATION_MS = 120;
+const BASE_POPUP_WIDTH = 356;
+const BASE_POPUP_HEIGHT = 420;
+const BASE_WORK_AREA_MARGIN = 12;
+const MAX_PREVIEW_CHARS = 280;
 const TEXT_ENCODER = new TextEncoder();
 
 function createSvgIcon(svg, colorHex) {
@@ -38,11 +42,23 @@ function encodeFileUri(path) {
     try {
         return GLib.filename_to_uri(path, null)
             .replace(/"/g, '%22')
+            .replace(/'/g, '%27')
+            .replace(/;/g, '%3B')
             .replace(/\(/g, '%28')
             .replace(/\)/g, '%29');
     } catch {
         return null;
     }
+}
+
+function clampPreviewText(preview) {
+    const raw = String(preview ?? '');
+    if (raw.length <= MAX_PREVIEW_CHARS)
+        return raw;
+    const chars = Array.from(raw.slice(0, (MAX_PREVIEW_CHARS + 1) * 2));
+    if (chars.length <= MAX_PREVIEW_CHARS)
+        return raw;
+    return `${chars.slice(0, MAX_PREVIEW_CHARS).join('').trimEnd()}…`;
 }
 
 function normalizePayload(payload) {
@@ -62,6 +78,8 @@ export class ClipboardOverlayPopup {
         this._visible = false;
         this._grab = null;
         this._capturedEventId = 0;
+        this._anchorX = 0;
+        this._anchorY = 0;
         this._payload = {pinned: [], recent: []};
         this._cards = [];
         this._focusedIndex = -1;
@@ -75,6 +93,10 @@ export class ClipboardOverlayPopup {
                 this._rebuildContent(true);
         });
         this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
+            if (this._visible)
+                this.hide(true);
+        });
+        this._overviewShowingId = Main.overview.connect('showing', () => {
             if (this._visible)
                 this.hide(true);
         });
@@ -159,7 +181,6 @@ export class ClipboardOverlayPopup {
         this._rebuildContent(false);
 
         this._container.remove_all_transitions();
-        this._container.set_position(Math.trunc(x), Math.trunc(y));
 
         const wasVisible = this._visible;
 
@@ -192,17 +213,17 @@ export class ClipboardOverlayPopup {
         const shouldAnimate = !wasVisible &&
             Boolean(this._settings.enable_animations) &&
             !reducedMotion;
+
+        this._container.opacity = shouldAnimate ? 0 : 255;
+        this._container.visible = true;
+        this._repositionClamped(x, y);
+
         if (shouldAnimate) {
-            this._container.opacity = 0;
-            this._container.visible = true;
             this._container.ease({
                 opacity: 255,
                 duration: FADE_DURATION_MS,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             });
-        } else {
-            this._container.opacity = 255;
-            this._container.visible = true;
         }
     }
 
@@ -210,8 +231,10 @@ export class ClipboardOverlayPopup {
         if (this._destroyed)
             return;
         this._payload = normalizePayload(payload);
-        if (this._visible)
+        if (this._visible) {
             this._rebuildContent(true);
+            this._repositionClamped(this._anchorX, this._anchorY);
+        }
     }
 
     hide(emitDismissed = false) {
@@ -246,6 +269,10 @@ export class ClipboardOverlayPopup {
         this._disconnectCapturedEvent();
         this._popModal();
 
+        if (this._overviewShowingId !== 0) {
+            Main.overview.disconnect(this._overviewShowingId);
+            this._overviewShowingId = 0;
+        }
         if (this._monitorsChangedId !== 0) {
             Main.layoutManager.disconnect(this._monitorsChangedId);
             this._monitorsChangedId = 0;
@@ -275,8 +302,70 @@ export class ClipboardOverlayPopup {
         this._onAction = null;
     }
 
+    _getScaleFactor() {
+        try {
+            return St.ThemeContext.get_for_stage(global.stage)?.scale_factor || 1;
+        } catch {
+            return 1;
+        }
+    }
+
+    _findMonitorIndexForPoint(x, y) {
+        const monitors = Main.layoutManager.monitors ?? [];
+        for (let i = 0; i < monitors.length; i++) {
+            const m = monitors[i];
+            if (x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height)
+                return i;
+        }
+        const cur = global.display.get_current_monitor();
+        if (cur >= 0)
+            return cur;
+        return global.display.get_primary_monitor();
+    }
+
+    _repositionClamped(x, y) {
+        const rawX = Math.trunc(Number(x) || 0);
+        const rawY = Math.trunc(Number(y) || 0);
+        this._anchorX = rawX;
+        this._anchorY = rawY;
+
+        const scaleFactor = this._getScaleFactor();
+        const margin = Math.round(BASE_WORK_AREA_MARGIN * scaleFactor);
+        let popupW = Math.round(BASE_POPUP_WIDTH * scaleFactor);
+        let popupH = Math.round(BASE_POPUP_HEIGHT * scaleFactor);
+
+        try {
+            this._container.ensure_style();
+            const [, natW] = this._container.get_preferred_width(-1);
+            if (Number.isFinite(natW) && natW > 0)
+                popupW = Math.ceil(natW);
+            const [, natH] = this._container.get_preferred_height(popupW);
+            if (Number.isFinite(natH) && natH > 0)
+                popupH = Math.min(Math.ceil(natH), Math.round(BASE_POPUP_HEIGHT * scaleFactor));
+        } catch {
+            // Fall back to scaled nominal dimensions if theme node is unavailable.
+        }
+
+        const monitorIdx = this._findMonitorIndexForPoint(rawX, rawY);
+        const workspace = global.workspace_manager.get_active_workspace();
+        const workArea = workspace?.get_work_area_for_monitor(monitorIdx);
+        if (!workArea || workArea.width <= 0 || workArea.height <= 0) {
+            this._container.set_position(rawX, rawY);
+            return;
+        }
+
+        const minX = workArea.x + margin;
+        const maxX = Math.max(minX, workArea.x + workArea.width - popupW - margin);
+        const minY = workArea.y + margin;
+        const maxY = Math.max(minY, workArea.y + workArea.height - popupH - margin);
+
+        const clampedX = Math.min(Math.max(rawX, minX), maxX);
+        const clampedY = Math.min(Math.max(rawY, minY), maxY);
+        this._container.set_position(clampedX, clampedY);
+    }
+
     _isLight() {
-        return this._settings.color_scheme === St.SystemColorScheme.PREFER_LIGHT;
+        return this._settings.color_scheme !== St.SystemColorScheme.PREFER_DARK;
     }
 
     _applyTheme() {
@@ -345,6 +434,9 @@ export class ClipboardOverlayPopup {
             for (const item of recent)
                 this._appendCard(item);
         }
+
+        if (!preserveFocus && this._scrollView?.vadjustment)
+            this._scrollView.vadjustment.value = 0;
 
         if (this._cards.length > 0) {
             let nextIndex = 0;
@@ -450,7 +542,7 @@ export class ClipboardOverlayPopup {
 
     _buildTextPreview(preview) {
         const label = new St.Label({
-            text: preview,
+            text: clampPreviewText(preview),
             style_class: 'koe-clip-card-text',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -543,7 +635,7 @@ export class ClipboardOverlayPopup {
             return Clutter.EVENT_PROPAGATE;
 
         const type = event.type();
-        if (type === Clutter.EventType.BUTTON_PRESS) {
+        if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.TOUCH_BEGIN) {
             const [evX, evY] = event.get_coords();
             const [posX, posY] = this._container.get_transformed_position();
             const [width, height] = this._container.get_transformed_size();
