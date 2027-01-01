@@ -48,6 +48,74 @@ pub struct GroupedItems {
     pub recent: Vec<ClipboardItem>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativePopupItem {
+    pub id: i64,
+    pub kind: String,
+    pub preview: String,
+    pub image_path: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub format: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativePopupPayload {
+    pub pinned: Vec<NativePopupItem>,
+    pub recent: Vec<NativePopupItem>,
+}
+
+impl NativePopupPayload {
+    pub fn from_grouped(grouped: &GroupedItems) -> Self {
+        Self {
+            pinned: grouped
+                .pinned
+                .iter()
+                .map(NativePopupItem::from_item)
+                .collect(),
+            recent: grouped
+                .recent
+                .iter()
+                .map(NativePopupItem::from_item)
+                .collect(),
+        }
+    }
+}
+
+impl NativePopupItem {
+    fn from_item(item: &ClipboardItem) -> Self {
+        match &item.content {
+            ClipboardContent::Text { text } => Self {
+                id: item.id,
+                kind: "text".to_owned(),
+                preview: text_preview(text),
+                image_path: None,
+                width: 0,
+                height: 0,
+                format: String::new(),
+                pinned: item.pinned,
+            },
+            ClipboardContent::Image {
+                path,
+                width,
+                height,
+                format,
+                ..
+            } => Self {
+                id: item.id,
+                kind: "image".to_owned(),
+                preview: String::new(),
+                image_path: Some(path.to_string_lossy().into_owned()),
+                width: *width,
+                height: *height,
+                format: format.clone(),
+                pinned: item.pinned,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawClipboardPayload {
     pub mime_type: String,
@@ -56,4 +124,70 @@ pub struct RawClipboardPayload {
 
 pub fn text_preview(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_popup_payload_converts_text_and_image_items() {
+        let grouped = GroupedItems {
+            pinned: vec![ClipboardItem {
+                id: 1,
+                content: ClipboardContent::Text {
+                    text: "  hello\n\tworld  from   rust ".to_owned(),
+                },
+                content_hash: "h1".to_owned(),
+                pinned: true,
+                created_at: 1,
+                updated_at: 2,
+            }],
+            recent: vec![ClipboardItem {
+                id: 2,
+                content: ClipboardContent::Image {
+                    path: PathBuf::from("/tmp/sample shot.png"),
+                    width: 640,
+                    height: 480,
+                    format: "PNG".to_owned(),
+                    byte_len: 1234,
+                },
+                content_hash: "h2".to_owned(),
+                pinned: false,
+                created_at: 3,
+                updated_at: 4,
+            }],
+        };
+
+        let payload = NativePopupPayload::from_grouped(&grouped);
+        assert_eq!(payload.pinned.len(), 1);
+        assert_eq!(
+            payload.pinned[0],
+            NativePopupItem {
+                id: 1,
+                kind: "text".to_owned(),
+                preview: "hello world from rust".to_owned(),
+                image_path: None,
+                width: 0,
+                height: 0,
+                format: String::new(),
+                pinned: true,
+            }
+        );
+
+        assert_eq!(payload.recent.len(), 1);
+        assert_eq!(
+            payload.recent[0],
+            NativePopupItem {
+                id: 2,
+                kind: "image".to_owned(),
+                preview: String::new(),
+                image_path: Some("/tmp/sample shot.png".to_owned()),
+                width: 640,
+                height: 480,
+                format: "PNG".to_owned(),
+                pinned: false,
+            }
+        );
+    }
 }

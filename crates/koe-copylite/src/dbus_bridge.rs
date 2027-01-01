@@ -58,8 +58,25 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
       <arg type="b" direction="in" name="is_terminal"/>
       <arg type="b" direction="out" name="scheduled"/>
     </method>
+    <method name="ShowNativePopup">
+      <arg type="i" direction="in" name="x"/>
+      <arg type="i" direction="in" name="y"/>
+      <arg type="s" direction="in" name="items_json"/>
+    </method>
+    <method name="HideNativePopup">
+    </method>
+    <method name="UpdateNativePopup">
+      <arg type="s" direction="in" name="items_json"/>
+    </method>
+    <method name="IsNativePopupVisible">
+      <arg type="b" direction="out" name="visible"/>
+    </method>
     <signal name="ClipboardChanged">
       <arg type="as" name="mime_types"/>
+    </signal>
+    <signal name="PopupAction">
+      <arg type="s" name="action"/>
+      <arg type="x" name="item_id"/>
     </signal>
   </interface>
 </node>"#;
@@ -113,17 +130,19 @@ impl ToggleSnapshot {
 
 #[derive(Debug)]
 pub enum BridgeCommand {
-    PreparePopupToggle { show_token: u64 },
+    ToggleNativeOrFallbackPopup { show_token: u64, items_json: String },
+    UpdateNativePopup { items_json: String },
     OpenConfigureShortcut { parent_window: String },
     ActivateAndPaste { mime: String, bytes: Vec<u8> },
     Shutdown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeEvent {
     HistoryChanged,
     TogglePopupRequested,
     ShowPopupNow { show_token: u64 },
+    PopupAction { action: String, item_id: i64 },
 }
 
 pub fn has_sensitive_hint(mimes: &[String]) -> bool {
@@ -304,8 +323,11 @@ async fn run_bridge_session_loop(
 
         let mut proxy: Option<zbus::Proxy<'_>> = None;
         let mut clipboard_stream = None;
+        let mut popup_action_stream = None;
 
-        if attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream).await {
+        if attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream, &mut popup_action_stream)
+            .await
+        {
             tracing::info!(bus = BRIDGE_BUS_NAME, "connected to GNOME Shell clipboard bridge");
         } else {
             tracing::info!(bus = BRIDGE_BUS_NAME, "waiting for GNOME Shell clipboard bridge");
@@ -336,11 +358,18 @@ async fn run_bridge_session_loop(
                     }
                     if args.new_owner().is_some() {
                         tracing::info!(bus = BRIDGE_BUS_NAME, "bridge owner appeared; reattaching");
-                        attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream).await;
+                        attach_bridge_proxy(
+                            &conn,
+                            &mut proxy,
+                            &mut clipboard_stream,
+                            &mut popup_action_stream,
+                        )
+                        .await;
                     } else {
                         tracing::info!(bus = BRIDGE_BUS_NAME, "bridge owner vanished");
                         proxy = None;
                         clipboard_stream = None;
+                        popup_action_stream = None;
                     }
                 }
                 clip = next_optional_signal(&mut clipboard_stream) => {
@@ -358,6 +387,16 @@ async fn run_bridge_session_loop(
                         }
                         None => {
                             clipboard_stream = None;
+                        }
+                    }
+                }
+                popup_act = next_optional_signal(&mut popup_action_stream) => {
+                    match popup_act {
+                        Some(msg) => {
+                            handle_popup_action_signal(&msg, event_tx).await;
+                        }
+                        None => {
+                            popup_action_stream = None;
                         }
                     }
                 }
@@ -394,6 +433,7 @@ async fn attach_bridge_proxy<'a>(
     conn: &zbus::Connection,
     proxy_slot: &mut Option<zbus::Proxy<'a>>,
     clipboard_stream: &mut Option<zbus::proxy::SignalStream<'a>>,
+    popup_action_stream: &mut Option<zbus::proxy::SignalStream<'a>>,
 ) -> bool {
     let built = zbus::proxy::Builder::<'_, zbus::Proxy<'a>>::new(conn)
         .destination(BRIDGE_BUS_NAME)
@@ -413,10 +453,25 @@ async fn attach_bridge_proxy<'a>(
     let Ok(clip_sig) = proxy.receive_signal("ClipboardChanged").await else {
         return false;
     };
+    let action_sig = proxy.receive_signal("PopupAction").await.ok();
 
     *proxy_slot = Some(proxy);
     *clipboard_stream = Some(clip_sig);
+    *popup_action_stream = action_sig;
     true
+}
+
+async fn handle_popup_action_signal(
+    msg: &zbus::Message,
+    event_tx: &async_channel::Sender<BridgeEvent>,
+) {
+    let Ok((action, item_id)) = msg.body().deserialize::<(String, i64)>() else {
+        tracing::debug!("ignoring malformed PopupAction signal");
+        return;
+    };
+    let _ = event_tx
+        .send(BridgeEvent::PopupAction { action, item_id })
+        .await;
 }
 
 async fn wait_or_handle_offline(
@@ -439,9 +494,10 @@ async fn wait_or_handle_offline(
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Some(BridgeCommand::Shutdown) | None => return true,
-                    Some(BridgeCommand::PreparePopupToggle { show_token }) => {
+                    Some(BridgeCommand::ToggleNativeOrFallbackPopup { show_token, .. }) => {
                         let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
                     }
+                    Some(BridgeCommand::UpdateNativePopup { .. }) => {}
                     Some(BridgeCommand::OpenConfigureShortcut { parent_window }) => {
                         let _ = portal_cmd_tx.send(PortalShortcutCmd::OpenConfigure { parent_window });
                     }
@@ -454,6 +510,41 @@ async fn wait_or_handle_offline(
     }
 }
 
+async fn fallback_position_and_show(
+    proxy: &zbus::Proxy<'_>,
+    show_token: u64,
+    snapshot: Option<PlacementSnapshotTuple>,
+    event_tx: &async_channel::Sender<BridgeEvent>,
+) {
+    let snapshot_tuple = match snapshot {
+        Some(t) => Some(t),
+        None => match call_with_timeout::<_, PlacementSnapshotTuple>(
+            proxy,
+            "GetPlacementSnapshot",
+            &(),
+        )
+        .await
+        {
+            Ok(t) => Some(t),
+            Err(err) => {
+                tracing::debug!(error = %err, "GetPlacementSnapshot failed");
+                None
+            }
+        },
+    };
+    if let Some(tuple) = snapshot_tuple {
+        let coords = compute_popup_position(placement_from_toggle(
+            ToggleSnapshot::from_tuple(tuple),
+        ));
+        if let Err(err) =
+            call_with_timeout::<_, ()>(proxy, "PositionPopup", &(coords.x, coords.y)).await
+        {
+            tracing::debug!(error = %err, "PositionPopup failed");
+        }
+    }
+    let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
+}
+
 async fn handle_command(
     cmd: BridgeCommand,
     proxy: Option<&zbus::Proxy<'_>>,
@@ -463,32 +554,70 @@ async fn handle_command(
 ) {
     match cmd {
         BridgeCommand::Shutdown => {}
-        BridgeCommand::PreparePopupToggle { show_token } => {
-            if let Some(proxy) = proxy {
-                match call_with_timeout::<_, PlacementSnapshotTuple>(
-                    proxy,
-                    "GetPlacementSnapshot",
-                    &(),
-                )
-                .await
-                {
-                    Ok(snapshot_tuple) => {
-                        let coords = compute_popup_position(placement_from_toggle(
-                            ToggleSnapshot::from_tuple(snapshot_tuple),
-                        ));
-                        if let Err(err) =
-                            call_with_timeout::<_, ()>(proxy, "PositionPopup", &(coords.x, coords.y))
-                                .await
-                        {
-                            tracing::debug!(error = %err, "PositionPopup failed");
-                        }
-                    }
-                    Err(err) => {
-                        tracing::debug!(error = %err, "GetPlacementSnapshot failed");
+        BridgeCommand::ToggleNativeOrFallbackPopup {
+            show_token,
+            items_json,
+        } => {
+            let Some(proxy) = proxy else {
+                let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
+                return;
+            };
+            match call_with_timeout::<_, bool>(proxy, "IsNativePopupVisible", &()).await {
+                Ok(true) => {
+                    if let Err(err) =
+                        call_with_timeout::<_, ()>(proxy, "HideNativePopup", &()).await
+                    {
+                        tracing::debug!(error = %err, "HideNativePopup failed");
                     }
                 }
+                Ok(false) => {
+                    let snapshot_tuple = match call_with_timeout::<_, PlacementSnapshotTuple>(
+                        proxy,
+                        "GetPlacementSnapshot",
+                        &(),
+                    )
+                    .await
+                    {
+                        Ok(tuple) => tuple,
+                        Err(err) => {
+                            tracing::debug!(error = %err, "GetPlacementSnapshot failed; falling back to GTK4 popup");
+                            let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
+                            return;
+                        }
+                    };
+                    let coords = compute_popup_position(placement_from_toggle(
+                        ToggleSnapshot::from_tuple(snapshot_tuple),
+                    ));
+                    if let Err(err) = call_with_timeout::<_, ()>(
+                        proxy,
+                        "ShowNativePopup",
+                        &(coords.x, coords.y, items_json),
+                    )
+                    .await
+                    {
+                        tracing::debug!(error = %err, "ShowNativePopup failed; falling back to GTK4 popup");
+                        fallback_position_and_show(
+                            proxy,
+                            show_token,
+                            Some(snapshot_tuple),
+                            event_tx,
+                        )
+                        .await;
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "IsNativePopupVisible failed; falling back to GTK4 popup");
+                    fallback_position_and_show(proxy, show_token, None, event_tx).await;
+                }
             }
-            let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
+        }
+        BridgeCommand::UpdateNativePopup { items_json } => {
+            if let Some(proxy) = proxy
+                && let Err(err) =
+                    call_with_timeout::<_, ()>(proxy, "UpdateNativePopup", &(items_json,)).await
+            {
+                tracing::debug!(error = %err, "UpdateNativePopup failed");
+            }
         }
         BridgeCommand::OpenConfigureShortcut { parent_window } => {
             let _ = portal_cmd_tx.send(PortalShortcutCmd::OpenConfigure { parent_window });
@@ -596,7 +725,13 @@ async fn handle_clipboard_changed(
     let inserted = match kind {
         PayloadKind::Image => store.insert_image(&bytes),
         PayloadKind::Text => match std::str::from_utf8(&bytes) {
-            Ok(text) => store.insert_text(text),
+            Ok(text) => {
+                if suppressor.is_text_suppressed(text) {
+                    tracing::debug!("ignoring text clipboard payload suppressed by content hash");
+                    return;
+                }
+                store.insert_text(text)
+            }
             Err(err) => {
                 tracing::debug!(mime, error = %err, "ignoring non-UTF-8 text clipboard payload");
                 return;
@@ -653,8 +788,12 @@ mod tests {
             "PositionPopup",
             "ActivatePreviousWindow",
             "PasteToPrevious",
+            "ShowNativePopup",
+            "HideNativePopup",
+            "UpdateNativePopup",
+            "IsNativePopupVisible",
         ];
-        let expected_signals = ["ClipboardChanged"];
+        let expected_signals = ["ClipboardChanged", "PopupAction"];
 
         for method in expected_methods {
             let needle = format!("<method name=\"{method}\">");

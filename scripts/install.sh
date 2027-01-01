@@ -61,6 +61,13 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 ZIP_PATH="${TMP_DIR}/${EXT_UUID}.shell-extension.zip"
 
+for req in metadata.json extension.js clipboardBridge.js clipboardPopup.js stylesheet.css; do
+    if [[ ! -f "${EXT_SRC}/${req}" ]]; then
+        echo "Error: missing extension file ${EXT_SRC}/${req}" >&2
+        exit 1
+    fi
+done
+
 if command -v gnome-extensions >/dev/null 2>&1; then
     python3 - "${EXT_SRC}" "${ZIP_PATH}" <<'PY'
 import pathlib, sys, zipfile

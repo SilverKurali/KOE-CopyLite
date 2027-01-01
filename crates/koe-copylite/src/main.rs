@@ -10,7 +10,8 @@ use std::sync::Arc;
 use clap::Parser;
 use gtk4::{gio, glib, prelude::*};
 use koe_copylite_core::{
-    ClipboardStore, ClipboardSuppressor, DEFAULT_MAX_UNPINNED, STANDALONE_BUS_NAME,
+    ClipboardStore, ClipboardSuppressor, DEFAULT_MAX_UNPINNED, GroupedItems, NativePopupPayload,
+    STANDALONE_BUS_NAME,
 };
 use koe_copylite_ui::{ClipboardPopupWindow, PopupCallbacks};
 use libadwaita as adw;
@@ -53,6 +54,17 @@ fn resolve_data_dir() -> PathBuf {
     home.join(".local/share/koe-copylite")
 }
 
+fn serialize_grouped(grouped: &GroupedItems) -> Option<String> {
+    let payload = NativePopupPayload::from_grouped(grouped);
+    match serde_json::to_string(&payload) {
+        Ok(json) => Some(json),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to serialize native popup payload");
+            None
+        }
+    }
+}
+
 struct AppRuntime {
     store: Arc<ClipboardStore>,
     popup: Rc<ClipboardPopupWindow>,
@@ -62,10 +74,24 @@ struct AppRuntime {
 }
 
 impl AppRuntime {
-    fn refresh_items(&self) {
+    fn refresh_items(&self) -> Option<String> {
         match self.store.list_grouped() {
-            Ok(grouped) => self.popup.set_items(&grouped),
-            Err(err) => tracing::warn!(error = %err, "failed to load clipboard history"),
+            Ok(grouped) => {
+                self.popup.set_items(&grouped);
+                serialize_grouped(&grouped)
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load clipboard history");
+                None
+            }
+        }
+    }
+
+    fn refresh_and_push_native(&self) {
+        if let Some(items_json) = self.refresh_items() {
+            let _ = self
+                .cmd_tx
+                .send(BridgeCommand::UpdateNativePopup { items_json });
         }
     }
 
@@ -73,12 +99,60 @@ impl AppRuntime {
         if self.popup.is_visible() {
             self.popup.hide_popup();
         } else {
-            self.refresh_items();
+            let items_json = self
+                .refresh_items()
+                .unwrap_or_else(|| "{\"pinned\":[],\"recent\":[]}".to_owned());
             let next_token = self.latest_show_token.get().wrapping_add(1);
             self.latest_show_token.set(next_token);
-            let _ = self.cmd_tx.send(BridgeCommand::PreparePopupToggle {
+            let _ = self.cmd_tx.send(BridgeCommand::ToggleNativeOrFallbackPopup {
                 show_token: next_token,
+                items_json,
             });
+        }
+    }
+
+    fn handle_popup_action(&self, action: &str, item_id: i64) {
+        match action {
+            "activate" => {
+                let payload = match self.store.get_raw_payload(item_id) {
+                    Ok(Some(payload)) => payload,
+                    Ok(None) => return,
+                    Err(err) => {
+                        tracing::warn!(id = item_id, error = %err, "failed to read payload for activation");
+                        return;
+                    }
+                };
+                self.popup.hide_popup();
+                let _ = self.cmd_tx.send(BridgeCommand::ActivateAndPaste {
+                    mime: payload.mime_type,
+                    bytes: payload.bytes,
+                });
+            }
+            "toggle_pin" => {
+                if let Err(err) = self.store.toggle_pin(item_id) {
+                    tracing::warn!(id = item_id, error = %err, "failed to toggle pin");
+                    return;
+                }
+                self.refresh_and_push_native();
+            }
+            "delete" => {
+                if let Err(err) = self.store.delete(item_id) {
+                    tracing::warn!(id = item_id, error = %err, "failed to delete item");
+                    return;
+                }
+                self.refresh_and_push_native();
+            }
+            "clear_unpinned" => {
+                if let Err(err) = self.store.clear_unpinned() {
+                    tracing::warn!(error = %err, "failed to clear unpinned items");
+                    return;
+                }
+                self.refresh_and_push_native();
+            }
+            "dismissed" => {}
+            other => {
+                tracing::debug!(action = other, item_id, "ignoring unknown PopupAction");
+            }
         }
     }
 }
@@ -279,7 +353,7 @@ fn main() -> ExitCode {
                     };
                     match event {
                         BridgeEvent::HistoryChanged => {
-                            rt.refresh_items();
+                            rt.refresh_and_push_native();
                         }
                         BridgeEvent::TogglePopupRequested => {
                             rt.toggle_popup();
@@ -288,6 +362,9 @@ fn main() -> ExitCode {
                             if show_token == rt.latest_show_token.get() {
                                 rt.popup.show_popup();
                             }
+                        }
+                        BridgeEvent::PopupAction { action, item_id } => {
+                            rt.handle_popup_action(&action, item_id);
                         }
                     }
                 }
