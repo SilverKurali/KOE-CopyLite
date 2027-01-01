@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
-use image::ImageFormat;
+use image::{ImageFormat, ImageReader, Limits};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use sha2::{Digest, Sha256};
 
@@ -17,6 +17,8 @@ use crate::model::{
 use crate::protocol::SENSITIVE_MIME_HINT;
 
 const ITEM_COLUMNS: &str = "id, kind, text_content, image_relpath, image_width, image_height, image_format, image_byte_len, content_hash, pinned, created_at, updated_at";
+const MAX_IMAGE_DIMENSION: u32 = 16_384;
+const MAX_IMAGE_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -99,7 +101,16 @@ impl ClipboardStore {
             return Ok(None);
         }
 
-        let decoded = image::load_from_memory(bytes)
+        let mut reader = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|err| CoreError::InvalidImage(err.to_string()))?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+        limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+        limits.max_alloc = Some(MAX_IMAGE_DECODE_ALLOC);
+        reader.limits(limits);
+        let decoded = reader
+            .decode()
             .map_err(|err| CoreError::InvalidImage(err.to_string()))?;
         let width = decoded.width();
         let height = decoded.height();
@@ -724,6 +735,21 @@ mod tests {
 
         let oversized = vec![0u8; MAX_IMAGE_BYTES + 1];
         assert!(store.insert_image(&oversized).expect("oversized").is_none());
+
+        // 54-byte BMP header claiming 20000x20000 pixels must be rejected by decode limits.
+        let mut bomb_bmp = vec![0u8; 54];
+        bomb_bmp[0..2].copy_from_slice(b"BM");
+        bomb_bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bomb_bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bomb_bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bomb_bmp[18..22].copy_from_slice(&20_000i32.to_le_bytes());
+        bomb_bmp[22..26].copy_from_slice(&20_000i32.to_le_bytes());
+        bomb_bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bomb_bmp[28..30].copy_from_slice(&24u16.to_le_bytes());
+        let err_bomb = store
+            .insert_image(&bomb_bmp)
+            .expect_err("extreme dimension image must be rejected");
+        assert!(matches!(err_bomb, CoreError::InvalidImage(_)));
 
         assert!(image_files(tmp.path()).is_empty());
         let grouped = store.list_grouped().expect("list");

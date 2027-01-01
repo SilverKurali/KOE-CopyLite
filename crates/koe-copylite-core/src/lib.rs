@@ -8,8 +8,8 @@ pub mod suppress;
 
 pub use model::{
     ClipboardContent, ClipboardItem, CoreError, DEFAULT_MAX_UNPINNED, GroupedItems,
-    MAX_IMAGE_BYTES, MAX_TEXT_BYTES, NativePopupItem, NativePopupPayload, RawClipboardPayload,
-    text_preview,
+    MAX_IMAGE_BYTES, MAX_PREVIEW_CHARS, MAX_TEXT_BYTES, NativePopupItem, NativePopupPayload,
+    RawClipboardPayload, text_preview,
 };
 pub use placement::{
     POPUP_HEIGHT, POPUP_WIDTH, PlacementInput, PopupCoords, Rect, WORK_AREA_MARGIN,

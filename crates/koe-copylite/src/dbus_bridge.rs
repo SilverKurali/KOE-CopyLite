@@ -84,6 +84,7 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
 const IMAGE_MIME_PRIORITY: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/bmp"];
 const TEXT_MIME_PRIORITY: &[&str] = &["text/plain;charset=utf-8", "text/plain"];
 const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+const READ_CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(4000);
 const NATIVE_POPUP_TOGGLE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
 const PORTAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -326,7 +327,17 @@ async fn run_bridge_session_loop(
         let mut clipboard_stream = None;
         let mut popup_action_stream = None;
 
-        if attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream, &mut popup_action_stream)
+        let has_owner = match zbus::names::BusName::try_from(BRIDGE_BUS_NAME) {
+            Ok(name) => dbus.name_has_owner(name).await.unwrap_or(false),
+            Err(_) => false,
+        };
+        if has_owner
+            && attach_bridge_proxy(
+                &conn,
+                &mut proxy,
+                &mut clipboard_stream,
+                &mut popup_action_stream,
+            )
             .await
         {
             tracing::info!(bus = BRIDGE_BUS_NAME, "connected to GNOME Shell clipboard bridge");
@@ -705,7 +716,20 @@ where
     B: serde::Serialize + zbus::zvariant::DynamicType,
     R: for<'de> serde::Deserialize<'de> + zbus::zvariant::Type,
 {
-    tokio::time::timeout(BRIDGE_CALL_TIMEOUT, proxy.call::<_, _, R>(method, body))
+    call_with_custom_timeout(proxy, method, body, BRIDGE_CALL_TIMEOUT).await
+}
+
+async fn call_with_custom_timeout<B, R>(
+    proxy: &zbus::Proxy<'_>,
+    method: &str,
+    body: &B,
+    timeout: Duration,
+) -> Result<R, String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'de> serde::Deserialize<'de> + zbus::zvariant::Type,
+{
+    tokio::time::timeout(timeout, proxy.call::<_, _, R>(method, body))
         .await
         .map_err(|_| format!("{method} timed out"))?
         .map_err(|err| err.to_string())
@@ -755,7 +779,14 @@ async fn handle_clipboard_changed(
         return;
     };
 
-    let bytes: Vec<u8> = match call_with_timeout(proxy, "ReadClipboard", &(mime.as_str(),)).await {
+    let bytes: Vec<u8> = match call_with_custom_timeout(
+        proxy,
+        "ReadClipboard",
+        &(mime.as_str(),),
+        READ_CLIPBOARD_TIMEOUT,
+    )
+    .await
+    {
         Ok(bytes) => bytes,
         Err(err) => {
             tracing::debug!(mime, error = %err, "ReadClipboard failed");
@@ -768,14 +799,46 @@ async fn handle_clipboard_changed(
     }
 
     let inserted = match kind {
-        PayloadKind::Image => store.insert_image(&bytes),
-        PayloadKind::Text => match std::str::from_utf8(&bytes) {
+        PayloadKind::Image => {
+            let store = Arc::clone(store);
+            let suppressor = suppressor.clone();
+            match tokio::task::spawn_blocking(move || {
+                if suppressor.is_suppressed() {
+                    return Ok(None);
+                }
+                store.insert_image(&bytes)
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    tracing::warn!(mime, error = %err, "clipboard image persistence task failed");
+                    return;
+                }
+            }
+        }
+        PayloadKind::Text => match String::from_utf8(bytes) {
             Ok(text) => {
-                if suppressor.is_text_suppressed(text) {
+                if suppressor.is_text_suppressed(&text) {
                     tracing::debug!("ignoring text clipboard payload suppressed by content hash");
                     return;
                 }
-                store.insert_text(text)
+                let store = Arc::clone(store);
+                let suppressor = suppressor.clone();
+                match tokio::task::spawn_blocking(move || {
+                    if suppressor.is_suppressed() || suppressor.is_text_suppressed(&text) {
+                        return Ok(None);
+                    }
+                    store.insert_text(&text)
+                })
+                .await
+                {
+                    Ok(res) => res,
+                    Err(err) => {
+                        tracing::warn!(mime, error = %err, "clipboard text persistence task failed");
+                        return;
+                    }
+                }
             }
             Err(err) => {
                 tracing::debug!(mime, error = %err, "ignoring non-UTF-8 text clipboard payload");
@@ -809,11 +872,16 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn extension_bridge_source() -> String {
+    fn extension_file_source(file_name: &str) -> String {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packaging/gnome-extension/koe-copylite@silverkurali.org/clipboardBridge.js");
+            .join("../../packaging/gnome-extension/koe-copylite@silverkurali.org")
+            .join(file_name);
         std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+    }
+
+    fn extension_bridge_source() -> String {
+        extension_file_source("clipboardBridge.js")
     }
 
     #[test]
@@ -905,6 +973,62 @@ mod tests {
             .expect("js xml end")
             .0;
         assert_eq!(rust_body.trim(), js_body.trim());
+    }
+
+    #[test]
+    fn gnome_shell_51_extension_invariants_hold() {
+        let popup_js = extension_file_source("clipboardPopup.js");
+        let bridge_js = extension_bridge_source();
+        let ext_js = extension_file_source("extension.js");
+        let css = extension_file_source("stylesheet.css");
+
+        for (name, src) in [
+            ("clipboardPopup.js", &popup_js),
+            ("clipboardBridge.js", &bridge_js),
+            ("extension.js", &ext_js),
+        ] {
+            assert!(
+                !src.contains("vertical: true"),
+                "{name} must use orientation: Clutter.Orientation.VERTICAL instead of vertical: true"
+            );
+            assert!(
+                !src.contains("async disable(") && !src.contains("async destroy("),
+                "{name} must keep disable()/destroy() strictly synchronous"
+            );
+        }
+
+        assert!(
+            popup_js.contains("Shell.ActionMode.POPUP"),
+            "clipboardPopup.js must use Shell.ActionMode.POPUP modal grab"
+        );
+        assert!(
+            !popup_js.contains("global.stage.connect("),
+            "clipboardPopup.js must NOT attach modal events to global.stage (Mutter routes grab events only to the grabbed container)"
+        );
+        assert!(
+            popup_js.contains("Clutter.ClickGesture"),
+            "clipboardPopup.js must attach Clutter.ClickGesture to the grabbed container for outside click/touch dismissal"
+        );
+        assert!(
+            popup_js.contains("Clutter.KeyController"),
+            "clipboardPopup.js must attach Clutter.KeyController to the grabbed container on GNOME Shell 51"
+        );
+        assert!(
+            popup_js.contains("St.SystemColorScheme.PREFER_DARK"),
+            "clipboardPopup.js must treat DEFAULT and PREFER_LIGHT consistently by checking !== PREFER_DARK"
+        );
+        assert!(
+            popup_js.contains("scale_factor"),
+            "clipboardPopup.js must account for HiDPI scale_factor when clamping work area"
+        );
+        assert!(
+            popup_js.contains("Main.overview.connect('showing'"),
+            "clipboardPopup.js must dismiss when GNOME Overview opens"
+        );
+        assert!(
+            css.contains("width: 356px;") && css.contains("height: 420px;"),
+            "stylesheet.css must keep fixed Style B 356x420 popup dimensions across empty and non-empty states"
+        );
     }
 
     #[test]

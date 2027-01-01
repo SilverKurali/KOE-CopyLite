@@ -6,16 +6,18 @@
 
 ## 中文说明
 
-**KOE-CopyLite** 是一个专为 **Fedora 44–45 / GNOME 50–51 Wayland** 打造的轻量级剪贴板历史弹窗工具，采用原生 **GTK4 + Libadwaita (Style B)** 界面，零 GTK3、零 OpenSSL 依赖。
+**KOE-CopyLite** 是一个专为 **Fedora 44–45 / GNOME 50–51 Wayland** 打造的轻量级剪贴板历史弹窗工具，主浮窗采用 **GNOME Shell 原生 `St / uiGroup` 浮层（Style B）**，并保留 **GTK4 + Libadwaita** 浮窗作为扩展未就绪时的离线兜底；全程零 GTK3、零 OpenSSL 依赖。
 
 ### 主要特性
 
-- **官方 XDG Desktop Portal `GlobalShortcuts` v2 集成**：使用独立 Session D-Bus 连接注册应用 ID（`org.silverkurali.KoeCopyLite`），通过 `org.freedesktop.portal.GlobalShortcuts` 管理全局快捷键（默认建议触发键 `LOGO+v` 即 `Super+V`），完全不篡改 GNOME GSettings，也不再在扩展中使用按键抓取 hack。
-- **原生 Wayland 桥接扩展 (`koe-copylite@silverkurali.org`)**：仅负责 Mutter `Meta.Selection` 后台监听与读写文本/图片（PNG / JPEG / WebP / BMP）、窗口定位快照（`GetPlacementSnapshot`）、原窗口焦点恢复以及自动粘贴，不包含任何快捷键逻辑；`disable()`（锁屏/解锁）严格同步。
-- **智能定位与自动粘贴**：根据当前焦点窗口、指针位置与工作区边界定位弹窗；选中条目后写回剪贴板（标记内部源避免回环）、恢复原窗口焦点，并通过 Clutter 虚拟键盘延迟 70 ms 发送 `Ctrl+V`（终端自动识别并发送 `Ctrl+Shift+V`）。
-- **隐私保护**：自动跳过带 `x-kde-passwordManagerHint = secret` 的敏感密码管理器内容。
-- **本地持久化与 Style B 界面**：SQLite WAL 存储（最多 50 条未固定条目 + 固定置顶 + SHA-256 去重），支持图片缩略图缓存、键盘导航（↑/↓/Enter/Delete/Esc）与深浅色/系统强调色实时同步。
-- **可嵌入架构**：`koe-copylite-core`（可选 `portal` feature，默认零 Tokio/zbus）、`koe-copylite-ui` 与共享 `clipboardBridge.js` 均可直接复用于 Koe 主应用。
+- **官方 XDG Desktop Portal `GlobalShortcuts` v2 集成**：使用独立 Session D-Bus 连接向 `org.freedesktop.host.portal.Registry` 注册应用 ID（`org.silverkurali.KoeCopyLite`），通过 `org.freedesktop.portal.GlobalShortcuts` 管理全局快捷键（默认建议触发键 `LOGO+v` 即 `Super+V`），完全不篡改 GNOME GSettings，也不在扩展中使用按键抓取 hack。
+- **GNOME Shell 原生浮层与 Wayland 桥接 (`koe-copylite@silverkurali.org`)**：
+  - `clipboardPopup.js`：在 `Main.layoutManager.uiGroup` 上渲染 `356 × 420 px`、22 px 圆角 Style B 原生浮层（使用 `Main.pushModal(..., { actionMode: Shell.ActionMode.POPUP })`），不创建 Wayland `Meta.Window`，不会抢占 `focus_app`，彻底避免触发 Dash-to-Dock 弹出；支持深/浅色主题自动跟随、多显示器与 HiDPI 工作区贴边裁剪，以及键盘导航（↑/↓/Enter/Delete/Esc）与点击/触摸外部关闭。
+  - `clipboardBridge.js`：负责 Mutter `Meta.Selection` 后台监听与读写文本/图片（PNG / JPEG / WebP / BMP，上限 10 MiB）、窗口定位快照（`GetPlacementSnapshot`）、原窗口焦点恢复以及 Clutter 虚拟键盘自动粘贴；不包含任何快捷键逻辑，`disable()` / `destroy()`（锁屏/解锁）严格同步。
+  - **GTK4 + Libadwaita 离线兜底**：当扩展未启用或未就绪时自动回退至 GTK4 浮窗（`koe-copylite-ui`）。
+- **智能定位与自动粘贴**：根据当前焦点窗口、指针位置与工作区边界定位浮窗；选中条目后写回剪贴板（标记内部源避免回环）、恢复原窗口焦点，并通过 Clutter 虚拟键盘延迟 70 ms 发送 `Ctrl+V`（终端自动识别并发送 `Ctrl+Shift+V`）。
+- **隐私保护与双层防污染抑制**：自动跳过带 `x-kde-passwordManagerHint = secret` 的敏感密码管理器内容；提供 `ClipboardSuppressor` 双层防污染抑制接口（时间冷却窗口 + SHA-256 文本内容抑制），便于宿主应用（如 Koe 语音输入）隔离内部剪贴板写入。
+- **本地持久化与可嵌入架构**：SQLite WAL 存储（最多 50 条未固定条目 + 固定置顶保护 + SHA-256 去重），支持图片解码尺寸/内存防护与缩略图 LRU 缓存。`koe-copylite-core`（可选 `portal` feature，默认零 Tokio/zbus）、`koe-copylite-ui` 以及共享扩展模块（`clipboardBridge.js`、`clipboardPopup.js`、`stylesheet.css`）均可直接复用于 Koe 主应用。
 
 ### 运行环境要求
 
@@ -33,9 +35,9 @@
 1. 编译 release 二进制并安装到 `~/.local/bin/koe-copylite`；
 2. 安装 `~/.local/share/applications/org.silverkurali.KoeCopyLite.desktop` 并刷新桌面数据库，使 `xdg-desktop-portal` 正确识别应用 ID；
 3. 安装并启用 `~/.config/systemd/user/koe-copylite.service`（`ExecStart=%h/.local/bin/koe-copylite --background`）；
-4. 打包并安装 `koe-copylite@silverkurali.org` 扩展（无需改动 `org.gnome.shell.keybindings`）。
+4. 打包并安装 `koe-copylite@silverkurali.org` 扩展（含 `clipboardBridge.js`、`clipboardPopup.js`、`stylesheet.css`，无需改动 `org.gnome.shell.keybindings`）。
 
-> 若 GNOME Shell 尚未发现新安装的扩展，请注销并重新登录 GNOME Wayland 会话，然后运行 `gnome-extensions enable koe-copylite@silverkurali.org`。
+> 若 GNOME Shell 尚未发现新安装的扩展（或升级扩展代码后），请注销并重新登录一次 GNOME Wayland 会话，然后运行 `gnome-extensions enable koe-copylite@silverkurali.org`。
 
 ### 命令行用法
 
@@ -60,15 +62,18 @@ koe-copylite --quit               # 通知正在运行的实例优雅退出
 
 ## English
 
-**KOE-CopyLite** is a lightweight Wayland clipboard history popup built for **Fedora 44–45 / GNOME 50–51 Wayland** using **GTK4 + Libadwaita (Style B)** with zero GTK3 and zero OpenSSL dependencies.
+**KOE-CopyLite** is a lightweight Wayland clipboard history popup built for **Fedora 44–45 / GNOME 50–51 Wayland**. Its primary popup is rendered as a **native GNOME Shell `St / uiGroup` overlay (Style B)** with a **GTK4 + Libadwaita** fallback when the extension is unavailable, maintaining zero GTK3 and zero OpenSSL dependencies.
 
 ### Features
 
 - **Official XDG Desktop Portal `GlobalShortcuts` v2**: Opens a dedicated Session D-Bus connection, registers `org.silverkurali.KoeCopyLite` via `org.freedesktop.host.portal.Registry`, and binds/configures global shortcuts (`LOGO+v` preferred trigger) through `org.freedesktop.portal.GlobalShortcuts`. No GSettings mutations and no Shell key-grab hacks.
-- **Native Wayland GNOME Shell Bridge (`koe-copylite@silverkurali.org`)**: Strictly handles Mutter `Meta.Selection` monitoring/read/write (text + PNG/JPEG/WebP/BMP up to 10 MiB), `GetPlacementSnapshot`, popup positioning, previous-window focus restoration, and virtual-keyboard paste. Contains zero shortcut logic; `disable()` (screen lock/unlock) is strictly synchronous.
-- **Smart Placement & Auto-Paste**: Positions the popup relative to the focused window, pointer, and monitor work area. Activating an item restores the clipboard, refocuses the previous window, and injects `Ctrl+V` (or `Ctrl+Shift+V` for known terminals) after a 70 ms delay via a Clutter virtual keyboard.
-- **Sensitive Item Filtering**: Skips clipboard payloads marked with `x-kde-passwordManagerHint = secret`.
-- **Local Persistence & Reusable Crates**: SQLite WAL storage (50 unpinned items + pinned items + SHA-256 deduplication), cached downscaled thumbnails, keyboard navigation (↑/↓/Enter/Delete/Esc), and live dark/light/accent theme sync. `koe-copylite-core` keeps `default = []` (zero Tokio/zbus unless the optional `portal` feature is enabled), making core, UI, and `clipboardBridge.js` directly reusable inside Koe.
+- **Native GNOME Shell Overlay & Wayland Bridge (`koe-copylite@silverkurali.org`)**:
+  - `clipboardPopup.js`: Renders the `356 × 420 px` (22 px radius) Style B overlay directly in `Main.layoutManager.uiGroup` using `Main.pushModal(..., { actionMode: Shell.ActionMode.POPUP })`. Because no Wayland `Meta.Window` is created, `focus_app` is never stolen and Dash-to-Dock is never triggered. Supports automatic light/dark theme sync, multi-monitor and HiDPI work-area clamping, keyboard navigation (↑/↓/Enter/Delete/Esc), and outside click/touch dismissal.
+  - `clipboardBridge.js`: Handles Mutter `Meta.Selection` monitoring/read/write (text + PNG/JPEG/WebP/BMP up to 10 MiB), `GetPlacementSnapshot`, previous-window focus restoration, and virtual-keyboard paste. Contains zero shortcut logic; `disable()` / `destroy()` (screen lock/unlock) is strictly synchronous.
+  - **GTK4 + Libadwaita Offline Fallback**: Automatically falls back to the GTK4 popup (`koe-copylite-ui`) when the extension is not active.
+- **Smart Placement & Auto-Paste**: Positions the popup near the focused window or pointer inside the monitor work area. Activating an item restores the clipboard (marking internal sources to avoid feedback loops), refocuses the previous window, and injects `Ctrl+V` (or `Ctrl+Shift+V` for known terminals) after a 70 ms delay via a Clutter virtual keyboard.
+- **Privacy & Double-Layer Anti-Pollution**: Skips payloads marked with `x-kde-passwordManagerHint = secret` and exposes `ClipboardSuppressor` (cooldown window + SHA-256 text content suppression) so host apps such as Koe can keep internal clipboard writes out of history.
+- **Local Persistence & Reusable Crates**: SQLite WAL storage (50 unpinned items + pinned-item protection + SHA-256 deduplication), bounded image decoding limits, and cached downscaled thumbnails. `koe-copylite-core` keeps `default = []` (zero Tokio/zbus unless the optional `portal` feature is enabled), making core, UI, and the shared extension modules (`clipboardBridge.js`, `clipboardPopup.js`, `stylesheet.css`) directly reusable inside Koe.
 
 ### Requirements
 
@@ -83,7 +88,7 @@ koe-copylite --quit               # 通知正在运行的实例优雅退出
 ./scripts/uninstall.sh   # stop service, remove extension, desktop entry, and binary (keeps user data)
 ```
 
-If GNOME Shell has not yet scanned the newly installed extension, log out and log back in, then run `gnome-extensions enable koe-copylite@silverkurali.org`.
+If GNOME Shell has not yet scanned the newly installed extension (or after upgrading extension files), log out and log back in once, then run `gnome-extensions enable koe-copylite@silverkurali.org`.
 
 ### CLI Usage
 

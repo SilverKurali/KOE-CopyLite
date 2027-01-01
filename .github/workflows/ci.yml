@@ -1,0 +1,111 @@
+# Fedora Linux 44 & 45 CI workflow for KOE-CopyLite.
+# Validates GNOME Shell 50/51 extension modules & scripts on the host runner,
+# then runs cargo test, cargo clippy, release build, and ELF dependency audits
+# inside real Fedora 44 and Fedora 45 containers.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  extension-and-scripts-lint:
+    name: GNOME Extension & Script Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate GNOME Shell 50/51 extension and scripts
+        run: |
+          EXT_DIR="packaging/gnome-extension/koe-copylite@silverkurali.org"
+          node --check "${EXT_DIR}/extension.js"
+          node --check "${EXT_DIR}/clipboardBridge.js"
+          node --check "${EXT_DIR}/clipboardPopup.js"
+          jq -e '.uuid == "koe-copylite@silverkurali.org" and (."shell-version" | index("50") != null and index("51") != null)' \
+            "${EXT_DIR}/metadata.json"
+          ! rg -q 'async\s+(disable|destroy)\b' "${EXT_DIR}/"
+          ! rg -q 'vertical:\s*true' "${EXT_DIR}/"
+          ! rg -q 'global\.stage\.connect\(' "${EXT_DIR}/"
+          bash -n scripts/install.sh scripts/uninstall.sh
+
+  fedora-build-and-test:
+    name: Fedora ${{ matrix.fedora }} (x86_64) Test, Clippy & Build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: ['44', '45']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/cargo-cache/registry/index
+            ${{ runner.temp }}/cargo-cache/registry/cache
+            ${{ runner.temp }}/cargo-cache/git/db
+          key: fedora-${{ matrix.fedora }}-x86_64-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            fedora-${{ matrix.fedora }}-x86_64-cargo-
+
+      - name: Ensure cargo cache directory exists
+        run: mkdir -p "${{ runner.temp }}/cargo-cache"
+
+      - name: Test, clippy, and release build inside Fedora ${{ matrix.fedora }}
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -v "${{ runner.temp }}/cargo-cache:/root/.cargo" \
+            -w /workspace \
+            "quay.io/fedora/fedora:${{ matrix.fedora }}" \
+            bash -euo pipefail -c '
+              echo "==> Installing Fedora build and GTK4 SVG test dependencies"
+              dnf install -y --setopt=install_weak_deps=False \
+                cargo rust clippy gcc pkgconf-pkg-config \
+                gtk4-devel libadwaita-devel \
+                librsvg2 glycin-loaders binutils
+
+              echo "==> Tool versions"
+              cat /etc/os-release
+              rustc --version
+              cargo --version
+              cargo clippy --version
+
+              echo "==> Checking default-features build of koe-copylite-core (zero Tokio/zbus)"
+              cargo check -p koe-copylite-core --locked
+
+              echo "==> Running workspace tests (--all-features)"
+              cargo test --workspace --all-features --locked
+
+              echo "==> Running workspace clippy (--all-targets --all-features)"
+              cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+              echo "==> Building release binary"
+              cargo build --release --bin koe-copylite --locked
+
+              echo "==> Checking dynamic libraries (must exclude OpenSSL and GTK3)"
+              NEEDED="$(readelf -d target/release/koe-copylite | grep NEEDED)"
+              echo "${NEEDED}"
+              if echo "${NEEDED}" | grep -Eq "libssl|libcrypto|libgtk-3"; then
+                echo "Error: forbidden dynamic dependency detected!" >&2
+                exit 1
+              fi
+            '
+
+      - name: Restore workspace ownership after container run
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" target/ "${{ runner.temp }}/cargo-cache" 2>/dev/null || true

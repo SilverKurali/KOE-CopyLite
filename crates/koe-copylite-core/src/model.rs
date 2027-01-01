@@ -5,6 +5,7 @@ use thiserror::Error;
 
 pub const MAX_TEXT_BYTES: usize = 1_048_576;
 pub const MAX_IMAGE_BYTES: usize = 10_485_760;
+pub const MAX_PREVIEW_CHARS: usize = 240;
 pub const DEFAULT_MAX_UNPINNED: usize = 50;
 
 #[derive(Debug, Error)]
@@ -123,7 +124,45 @@ pub struct RawClipboardPayload {
 }
 
 pub fn text_preview(raw: &str) -> String {
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::new();
+    let mut char_count = 0usize;
+    let mut in_whitespace = false;
+    let mut truncated = false;
+
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                in_whitespace = true;
+            }
+            continue;
+        }
+
+        if in_whitespace {
+            if char_count >= MAX_PREVIEW_CHARS {
+                truncated = true;
+                break;
+            }
+            out.push(' ');
+            char_count += 1;
+            in_whitespace = false;
+        }
+
+        if char_count >= MAX_PREVIEW_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        char_count += 1;
+    }
+
+    if truncated {
+        while out.ends_with(' ') {
+            out.pop();
+        }
+        out.push('…');
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -188,6 +227,30 @@ mod tests {
                 format: "PNG".to_owned(),
                 pinned: false,
             }
+        );
+    }
+
+    #[test]
+    fn text_preview_truncates_long_ascii_and_cjk_without_trailing_space() {
+        let exact = "a".repeat(MAX_PREVIEW_CHARS);
+        assert_eq!(text_preview(&format!("  {exact} \n\t ")), exact);
+
+        let over_ascii = "a".repeat(MAX_PREVIEW_CHARS + 50);
+        let preview_ascii = text_preview(&over_ascii);
+        assert_eq!(preview_ascii.chars().count(), MAX_PREVIEW_CHARS + 1);
+        assert!(preview_ascii.ends_with('…'));
+
+        let over_cjk = "剪".repeat(MAX_PREVIEW_CHARS + 20);
+        let preview_cjk = text_preview(&over_cjk);
+        assert_eq!(preview_cjk.chars().count(), MAX_PREVIEW_CHARS + 1);
+        assert!(preview_cjk.ends_with('…'));
+
+        let space_at_boundary = format!("{} next", "x".repeat(MAX_PREVIEW_CHARS - 1));
+        let preview_boundary = text_preview(&space_at_boundary);
+        assert!(!preview_boundary.ends_with(" …"));
+        assert_eq!(
+            preview_boundary,
+            format!("{}…", "x".repeat(MAX_PREVIEW_CHARS - 1))
         );
     }
 }
