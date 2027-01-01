@@ -1,0 +1,12 @@
+[package]
+name = "koe-copylite-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GTK4 + Libadwaita Style B popup window and reusable clipboard history view for KOE-CopyLite"
+
+[dependencies]
+gtk4.workspace = true
+koe-copylite-core.workspace = true
+libadwaita.workspace = true
+tracing.workspace = true
