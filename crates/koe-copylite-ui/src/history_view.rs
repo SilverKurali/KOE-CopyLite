@@ -6,7 +6,7 @@ use koe_copylite_core::GroupedItems;
 use libadwaita as adw;
 
 use crate::assets::{HEADER_STACK_SVG, header_icon_color, image_from_svg, update_image_svg};
-use crate::card::{CardCallbacks, CardHandles, build_card};
+use crate::card::{CardCallbacks, CardHandles, CardPresentation, build_card};
 use crate::popup::clear_box_children;
 use crate::thumbnail::ThumbnailCache;
 use crate::{ThemeSyncHandle, apply_theme_class, ensure_css_loaded};
@@ -38,6 +38,17 @@ pub struct ClipboardHistoryView {
 
 impl ClipboardHistoryView {
     pub fn new(callbacks: HistoryViewCallbacks) -> Rc<Self> {
+        Self::build(callbacks, true)
+    }
+
+    /// Creates an inline history view without an internal `ScrolledWindow`,
+    /// intended for embedding inside a single unified scrollable page (such as
+    /// Koe's "历史剪贴板" page) so settings and history scroll together cleanly.
+    pub fn new_inline(callbacks: HistoryViewCallbacks) -> Rc<Self> {
+        Self::build(callbacks, false)
+    }
+
+    fn build(callbacks: HistoryViewCallbacks, internal_scroll: bool) -> Rc<Self> {
         ensure_css_loaded();
 
         let style_manager = adw::StyleManager::default();
@@ -47,9 +58,12 @@ impl ClipboardHistoryView {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(12)
             .hexpand(true)
-            .vexpand(true)
+            .vexpand(internal_scroll)
             .css_classes(["koe-clip-history-view"])
             .build();
+        if !internal_scroll {
+            root.add_css_class("inline");
+        }
         apply_theme_class(&root, is_dark);
 
         let header = gtk4::Box::builder()
@@ -119,8 +133,8 @@ impl ClipboardHistoryView {
 
         let content_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(8)
-            .vexpand(true)
+            .spacing(10)
+            .vexpand(internal_scroll)
             .hexpand(true)
             .build();
         content_box.append(&pinned_label);
@@ -129,19 +143,22 @@ impl ClipboardHistoryView {
         content_box.append(&recent_list);
         content_box.append(&empty_label);
 
-        let scroller = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .vscrollbar_policy(gtk4::PolicyType::Automatic)
-            .propagate_natural_width(false)
-            .propagate_natural_height(false)
-            .vexpand(true)
-            .hexpand(true)
-            .child(&content_box)
-            .css_classes(["koe-clip-scroll"])
-            .build();
-
         root.append(&header);
-        root.append(&scroller);
+        if internal_scroll {
+            let scroller = gtk4::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk4::PolicyType::Never)
+                .vscrollbar_policy(gtk4::PolicyType::Automatic)
+                .propagate_natural_width(false)
+                .propagate_natural_height(false)
+                .vexpand(true)
+                .hexpand(true)
+                .child(&content_box)
+                .css_classes(["koe-clip-scroll"])
+                .build();
+            root.append(&scroller);
+        } else {
+            root.append(&content_box);
+        }
 
         let view = Rc::new(Self {
             root,
@@ -154,7 +171,7 @@ impl ClipboardHistoryView {
             empty_label,
             callbacks,
             cards: RefCell::new(Vec::new()),
-            thumbnail_cache: RefCell::new(ThumbnailCache::new()),
+            thumbnail_cache: RefCell::new(ThumbnailCache::for_history()),
             theme_sync: RefCell::new(None),
         });
 
@@ -202,12 +219,26 @@ impl ClipboardHistoryView {
         let mut new_cards = Vec::with_capacity(grouped.pinned.len() + grouped.recent.len());
 
         for item in &grouped.pinned {
-            let card = build_card(item, &style_manager, &mut cache, true, &card_callbacks);
+            let card = build_card(
+                item,
+                &style_manager,
+                &mut cache,
+                true,
+                CardPresentation::ExpandedHistory,
+                &card_callbacks,
+            );
             self.pinned_list.append(&card.root);
             new_cards.push(card);
         }
         for item in &grouped.recent {
-            let card = build_card(item, &style_manager, &mut cache, true, &card_callbacks);
+            let card = build_card(
+                item,
+                &style_manager,
+                &mut cache,
+                true,
+                CardPresentation::ExpandedHistory,
+                &card_callbacks,
+            );
             self.recent_list.append(&card.root);
             new_cards.push(card);
         }

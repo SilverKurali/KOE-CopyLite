@@ -10,6 +10,12 @@ pub const THUMB_BOX_WIDTH: u32 = 640;
 pub const THUMB_BOX_HEIGHT: u32 = 120;
 /// Upper bound on either decoded thumbnail dimension to limit memory for extreme aspect ratios.
 pub const THUMB_MAX_DIM: u32 = 1024;
+/// 2x HiDPI width for full uncropped previews in the expanded history page.
+pub const HISTORY_THUMB_BOX_WIDTH: u32 = 1280;
+/// 2x HiDPI height for full uncropped previews in the expanded history page.
+pub const HISTORY_THUMB_BOX_HEIGHT: u32 = 720;
+/// Upper bound on either decoded history preview dimension.
+pub const HISTORY_THUMB_MAX_DIM: u32 = 1440;
 /// Bounded LRU capacity covering default 50 unpinned items plus pinned entries.
 pub const THUMBNAIL_CACHE_CAPACITY: usize = 64;
 
@@ -26,6 +32,27 @@ pub fn thumbnail_decode_size(src_w: u32, src_h: u32) -> (i32, i32) {
         .min(1.0);
     let max_side_scale = f64::from(THUMB_MAX_DIM) / f64::from(src_w.max(src_h));
     let scale = cover_scale.min(max_side_scale).min(1.0);
+
+    let tw = ((f64::from(src_w) * scale).round() as i32).max(1);
+    let th = ((f64::from(src_h) * scale).round() as i32).max(1);
+    (tw, th)
+}
+
+/// Computes the target `(width, height)` for `ContentFit::Contain` previews in
+/// the expanded history view so full screenshots stay sharp on HiDPI displays.
+pub fn history_thumbnail_decode_size(src_w: u32, src_h: u32) -> (i32, i32) {
+    if src_w == 0 || src_h == 0 {
+        return (
+            HISTORY_THUMB_BOX_WIDTH as i32,
+            HISTORY_THUMB_BOX_HEIGHT as i32,
+        );
+    }
+
+    let contain_scale = (f64::from(HISTORY_THUMB_BOX_WIDTH) / f64::from(src_w))
+        .min(f64::from(HISTORY_THUMB_BOX_HEIGHT) / f64::from(src_h))
+        .min(1.0);
+    let max_side_scale = f64::from(HISTORY_THUMB_MAX_DIM) / f64::from(src_w.max(src_h));
+    let scale = contain_scale.min(max_side_scale).min(1.0);
 
     let tw = ((f64::from(src_w) * scale).round() as i32).max(1);
     let th = ((f64::from(src_h) * scale).round() as i32).max(1);
@@ -102,8 +129,15 @@ impl<V> BoundedCache<V> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThumbnailMode {
+    CompactPopup,
+    ExpandedHistory,
+}
+
 pub(crate) struct ThumbnailCache {
     inner: BoundedCache<gdk::Texture>,
+    mode: ThumbnailMode,
 }
 
 impl Default for ThumbnailCache {
@@ -116,6 +150,14 @@ impl ThumbnailCache {
     pub fn new() -> Self {
         Self {
             inner: BoundedCache::new(THUMBNAIL_CACHE_CAPACITY),
+            mode: ThumbnailMode::CompactPopup,
+        }
+    }
+
+    pub fn for_history() -> Self {
+        Self {
+            inner: BoundedCache::new(THUMBNAIL_CACHE_CAPACITY),
+            mode: ThumbnailMode::ExpandedHistory,
         }
     }
 
@@ -130,7 +172,7 @@ impl ThumbnailCache {
         if let Some(texture) = self.inner.get(&key) {
             return Some(texture.clone());
         }
-        match decode_thumbnail_texture(path, src_w, src_h) {
+        match decode_thumbnail_texture(path, src_w, src_h, self.mode) {
             Ok(texture) => {
                 self.inner.insert(key, texture.clone());
                 Some(texture)
@@ -152,12 +194,16 @@ impl ThumbnailCache {
     }
 }
 
-pub(crate) fn decode_thumbnail_texture(
+fn decode_thumbnail_texture(
     path: &Path,
     src_w: u32,
     src_h: u32,
+    mode: ThumbnailMode,
 ) -> Result<gdk::Texture, glib::Error> {
-    let (target_w, target_h) = thumbnail_decode_size(src_w, src_h);
+    let (target_w, target_h) = match mode {
+        ThumbnailMode::CompactPopup => thumbnail_decode_size(src_w, src_h),
+        ThumbnailMode::ExpandedHistory => history_thumbnail_decode_size(src_w, src_h),
+    };
     let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(path, target_w, target_h, true)?;
     Ok(gdk::Texture::for_pixbuf(&pixbuf))
 }
@@ -189,6 +235,14 @@ mod tests {
         assert_eq!(thumbnail_decode_size(400, 4000), (102, 1024));
         assert_eq!(thumbnail_decode_size(5000, 300), (1024, 61));
         assert_eq!(thumbnail_decode_size(0, 0), (640, 240));
+    }
+
+    #[test]
+    fn history_thumbnail_decode_size_preserves_full_image_at_hidpi() {
+        assert_eq!(history_thumbnail_decode_size(1920, 1080), (1280, 720));
+        assert_eq!(history_thumbnail_decode_size(1285, 786), (1177, 720));
+        assert_eq!(history_thumbnail_decode_size(600, 400), (600, 400));
+        assert_eq!(history_thumbnail_decode_size(0, 0), (1280, 720));
     }
 
     #[test]

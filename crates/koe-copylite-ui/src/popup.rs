@@ -6,7 +6,7 @@ use koe_copylite_core::{GroupedItems, POPUP_HEIGHT, POPUP_WIDTH};
 use libadwaita as adw;
 
 use crate::assets::{HEADER_STACK_SVG, header_icon_color, image_from_svg, update_image_svg};
-use crate::card::{CardCallbacks, CardHandles, build_card};
+use crate::card::{CardCallbacks, CardHandles, CardPresentation, build_card};
 use crate::lifecycle::{NavigationState, PopupLifecycleGuard};
 use crate::thumbnail::ThumbnailCache;
 use crate::{ThemeSyncHandle, apply_theme_class, ensure_css_loaded};
@@ -293,12 +293,26 @@ impl ClipboardPopupWindow {
         let mut new_cards = Vec::with_capacity(grouped.pinned.len() + grouped.recent.len());
 
         for item in &grouped.pinned {
-            let card = build_card(item, &style_manager, &mut cache, false, &card_callbacks);
+            let card = build_card(
+                item,
+                &style_manager,
+                &mut cache,
+                false,
+                CardPresentation::CompactPopup,
+                &card_callbacks,
+            );
             self.pinned_list.append(&card.root);
             new_cards.push(card);
         }
         for item in &grouped.recent {
-            let card = build_card(item, &style_manager, &mut cache, false, &card_callbacks);
+            let card = build_card(
+                item,
+                &style_manager,
+                &mut cache,
+                false,
+                CardPresentation::CompactPopup,
+                &card_callbacks,
+            );
             self.recent_list.append(&card.root);
             new_cards.push(card);
         }

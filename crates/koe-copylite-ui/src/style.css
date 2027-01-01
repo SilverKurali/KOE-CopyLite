@@ -28,6 +28,10 @@ window.koe-clip-popup-window {
     padding: 16px;
 }
 
+.koe-clip-history-view.inline {
+    padding: 4px 0 0 0;
+}
+
 .koe-clip-history-view.dark {
     color: rgba(255, 255, 255, 0.92);
 }
@@ -207,12 +211,25 @@ window.koe-clip-popup-window {
     min-height: 60px;
 }
 
+.koe-clip-image-frame.expanded {
+    border-radius: 10px;
+    min-height: 110px;
+}
+
 .dark .koe-clip-image-frame {
     background-color: rgba(255, 255, 255, 0.06);
 }
 
+.dark .koe-clip-image-frame.expanded {
+    background-color: rgba(0, 0, 0, 0.24);
+}
+
 .light .koe-clip-image-frame {
     background-color: rgba(0, 0, 0, 0.06);
+}
+
+.light .koe-clip-image-frame.expanded {
+    background-color: rgba(0, 0, 0, 0.05);
 }
 
 .koe-clip-image-pill {

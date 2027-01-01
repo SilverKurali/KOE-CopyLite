@@ -11,6 +11,26 @@ use crate::assets::{
 };
 use crate::thumbnail::ThumbnailCache;
 
+const COMPACT_IMAGE_HEIGHT: i32 = 60;
+const EXPANDED_IMAGE_MIN_HEIGHT: i32 = 110;
+const EXPANDED_IMAGE_MAX_HEIGHT: i32 = 260;
+const EXPANDED_IMAGE_DEFAULT_HEIGHT: i32 = 180;
+const EXPANDED_IMAGE_TARGET_WIDTH: f64 = 620.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardPresentation {
+    CompactPopup,
+    ExpandedHistory,
+}
+
+pub(crate) fn expanded_image_preview_height(width: u32, height: u32) -> i32 {
+    if width == 0 || height == 0 {
+        return EXPANDED_IMAGE_DEFAULT_HEIGHT;
+    }
+    let natural = (EXPANDED_IMAGE_TARGET_WIDTH * f64::from(height) / f64::from(width)).round() as i32;
+    natural.clamp(EXPANDED_IMAGE_MIN_HEIGHT, EXPANDED_IMAGE_MAX_HEIGHT)
+}
+
 #[derive(Clone)]
 pub(crate) struct CardCallbacks {
     pub on_activate: Rc<dyn Fn(i64)>,
@@ -112,6 +132,7 @@ pub(crate) fn build_card(
     style_manager: &adw::StyleManager,
     thumbnail_cache: &mut ThumbnailCache,
     allow_body_focus: bool,
+    presentation: CardPresentation,
     callbacks: &CardCallbacks,
 ) -> CardHandles {
     let is_dark = style_manager.is_dark();
@@ -149,21 +170,35 @@ pub(crate) fn build_card(
             format,
             ..
         } => {
+            let (frame_height, content_fit, is_expanded) = match presentation {
+                CardPresentation::CompactPopup => {
+                    (COMPACT_IMAGE_HEIGHT, gtk4::ContentFit::Cover, false)
+                }
+                CardPresentation::ExpandedHistory => (
+                    expanded_image_preview_height(*width, *height),
+                    gtk4::ContentFit::Contain,
+                    true,
+                ),
+            };
+
             let frame = gtk4::Overlay::builder()
-                .height_request(60)
+                .height_request(frame_height)
                 .hexpand(true)
                 .overflow(gtk4::Overflow::Hidden)
                 .css_classes(["koe-clip-image-frame"])
                 .build();
+            if is_expanded {
+                frame.add_css_class("expanded");
+            }
 
             if let Some(texture) =
                 thumbnail_cache.load_or_get(&item.content_hash, path, *width, *height)
             {
                 let picture = gtk4::Picture::builder()
                     .paintable(&texture)
-                    .content_fit(gtk4::ContentFit::Cover)
+                    .content_fit(content_fit)
                     .can_shrink(true)
-                    .height_request(60)
+                    .height_request(frame_height)
                     .hexpand(true)
                     .build();
                 frame.set_child(Some(&picture));
@@ -172,7 +207,7 @@ pub(crate) fn build_card(
                     .label("图片不可用")
                     .halign(gtk4::Align::Center)
                     .valign(gtk4::Align::Center)
-                    .height_request(60)
+                    .height_request(frame_height)
                     .css_classes(["koe-clip-image-missing"])
                     .build();
                 frame.set_child(Some(&missing));
@@ -280,5 +315,19 @@ pub(crate) fn build_card(
         pin_btn,
         pin_icon,
         last_pin_hex,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanded_image_preview_height_scales_and_clamps_cleanly() {
+        assert_eq!(expanded_image_preview_height(0, 0), 180);
+        assert_eq!(expanded_image_preview_height(1285, 786), 260);
+        assert_eq!(expanded_image_preview_height(1920, 400), 129);
+        assert_eq!(expanded_image_preview_height(2400, 100), 110);
+        assert_eq!(expanded_image_preview_height(600, 1200), 260);
     }
 }

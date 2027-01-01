@@ -21,8 +21,9 @@ pub use lifecycle::{
 };
 pub use popup::{ClipboardPopupWindow, PopupCallbacks};
 pub use thumbnail::{
-    BoundedCache, THUMB_BOX_HEIGHT, THUMB_BOX_WIDTH, THUMB_MAX_DIM, THUMBNAIL_CACHE_CAPACITY,
-    thumbnail_decode_size,
+    BoundedCache, HISTORY_THUMB_BOX_HEIGHT, HISTORY_THUMB_BOX_WIDTH, HISTORY_THUMB_MAX_DIM,
+    THUMB_BOX_HEIGHT, THUMB_BOX_WIDTH, THUMB_MAX_DIM, THUMBNAIL_CACHE_CAPACITY,
+    history_thumbnail_decode_size, thumbnail_decode_size,
 };
 
 const STYLE_CSS: &str = include_str!("style.css");
