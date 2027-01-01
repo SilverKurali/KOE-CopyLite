@@ -90,9 +90,10 @@ if command -v gnome-extensions >/dev/null 2>&1; then
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
-    echo "==> Enabling and starting ${SERVICE_NAME}"
+    echo "==> Enabling and restarting ${SERVICE_NAME}"
     systemctl --user daemon-reload
-    systemctl --user enable --now "${SERVICE_NAME}"
+    systemctl --user enable "${SERVICE_NAME}"
+    systemctl --user restart "${SERVICE_NAME}"
 fi
 
 echo ""

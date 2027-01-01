@@ -67,6 +67,14 @@ impl AppRuntime {
     }
 }
 
+fn resolve_exit_status(glib_exit: glib::ExitCode, startup_failed: bool) -> u8 {
+    if !startup_failed && glib_exit == glib::ExitCode::SUCCESS {
+        0
+    } else {
+        1
+    }
+}
+
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -94,6 +102,7 @@ fn main() -> ExitCode {
 
     let runtime_slot: Rc<RefCell<Option<Rc<AppRuntime>>>> = Rc::new(RefCell::new(None));
     let suppress_initial_activate = Rc::new(Cell::new(cli.background));
+    let startup_failed = Rc::new(Cell::new(false));
 
     {
         let runtime_slot = runtime_slot.clone();
@@ -113,12 +122,14 @@ fn main() -> ExitCode {
 
     {
         let runtime_slot = runtime_slot.clone();
+        let startup_failed = startup_failed.clone();
         app.connect_startup(move |app| {
             let data_dir = resolve_data_dir();
             let store = match ClipboardStore::open(&data_dir, DEFAULT_MAX_UNPINNED) {
                 Ok(store) => Arc::new(store),
                 Err(err) => {
                     tracing::error!(path = %data_dir.display(), error = %err, "failed to open clipboard store");
+                    startup_failed.set(true);
                     app.quit();
                     return;
                 }
@@ -299,11 +310,7 @@ fn main() -> ExitCode {
     if let Some(rt) = runtime_slot.borrow().as_ref() {
         let _ = rt.cmd_tx.send(BridgeCommand::Shutdown);
     }
-    if exit_code == glib::ExitCode::SUCCESS {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    ExitCode::from(resolve_exit_status(exit_code, startup_failed.get()))
 }
 
 #[cfg(test)]
@@ -328,5 +335,13 @@ mod tests {
             parse_cli(["koe-copylite", "--background", "--quit"]).is_err(),
             "--background and --quit must conflict"
         );
+    }
+
+    #[test]
+    fn resolve_exit_status_returns_failure_when_startup_failed() {
+        assert_eq!(resolve_exit_status(glib::ExitCode::SUCCESS, false), 0);
+        assert_eq!(resolve_exit_status(glib::ExitCode::SUCCESS, true), 1);
+        assert_eq!(resolve_exit_status(glib::ExitCode::FAILURE, false), 1);
+        assert_eq!(resolve_exit_status(glib::ExitCode::FAILURE, true), 1);
     }
 }
