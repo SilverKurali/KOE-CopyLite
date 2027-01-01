@@ -18,8 +18,8 @@ pub use placement::{
 pub use portal_shortcuts::{
     CLIPBOARD_PREFERRED_TRIGGER, CLIPBOARD_SHORTCUT_DESCRIPTION, CLIPBOARD_SHORTCUT_ID,
     ConfigureAction, PortalShortcutCmd, PortalShortcutEvent, PortalShortcutState,
-    decide_configure_action, parse_shortcut_list, portal_request_path,
-    sanitize_bus_unique_name, spawn_portal_shortcuts_task,
+    decide_configure_action, needs_fresh_session_for_bind, parse_shortcut_list,
+    portal_request_path, sanitize_bus_unique_name, spawn_portal_shortcuts_task,
 };
 pub use protocol::{
     BRIDGE_BUS_NAME, BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, SENSITIVE_MIME_HINT,

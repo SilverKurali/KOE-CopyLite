@@ -46,7 +46,7 @@ koe-copylite --configure-shortcut # 打开 GNOME 原生全局快捷键配置对�
 koe-copylite --quit               # 通知正在运行的实例优雅退出
 ```
 
-首次启动且尚未绑定快捷键时，会通过 Portal 的 `BindShortcuts` 请求绑定（建议 `Super+V`）；已绑定后可通过 `koe-copylite --configure-shortcut` 或 GNOME 设置中的“快捷键”随时重新配置。
+启动或 `--background` 模式下仅静默检查并激活已有绑定（不会主动弹出授权对话框）；首次绑定或重新配置请运行 `koe-copylite --configure-shortcut`，或在 GNOME 设置中的“快捷键”里调整。
 
 ### 卸载
 
@@ -94,7 +94,7 @@ koe-copylite --configure-shortcut # Open GNOME's native shortcut configuration d
 koe-copylite --quit               # Ask the running instance to exit cleanly
 ```
 
-On first launch when unregistered, `koe-copylite` prompts via `BindShortcuts` (suggesting `Super+V`). You can rebind or adjust it anytime with `koe-copylite --configure-shortcut` or in GNOME Settings.
+Startup and `--background` mode silently check and activate any existing binding without popping an unsolicited dialog. Run `koe-copylite --configure-shortcut` to bind for the first time or reconfigure anytime in GNOME Settings.
 
 ### License
 

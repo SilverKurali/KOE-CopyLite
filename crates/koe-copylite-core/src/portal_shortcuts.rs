@@ -95,6 +95,48 @@ pub fn decide_configure_action(registered: bool, portal_version: u32) -> Configu
     }
 }
 
+pub fn needs_fresh_session_for_bind(has_session: bool, bind_attempted: bool) -> bool {
+    !has_session || bind_attempted
+}
+
+fn startup_enable_cmd(initial_enabled: bool) -> Option<PortalShortcutCmd> {
+    initial_enabled.then_some(PortalShortcutCmd::SetEnabled {
+        enabled: true,
+        prompt_bind_if_unregistered: false,
+    })
+}
+
+fn should_prompt_bind_on_enable(
+    prompt_bind_if_unregistered: bool,
+    list_shortcuts_ok: bool,
+    registered: bool,
+) -> bool {
+    prompt_bind_if_unregistered && list_shortcuts_ok && !registered
+}
+
+fn apply_bind_response(
+    state: &mut PortalShortcutState,
+    code: u32,
+    results: &HashMap<String, OwnedValue>,
+) -> Result<bool, String> {
+    match code {
+        0 => {
+            let parsed = extract_shortcuts(results);
+            let (registered, trigger) = parse_shortcut_list(&parsed, CLIPBOARD_SHORTCUT_ID);
+            state.registered = registered;
+            state.trigger_description = trigger;
+            state.error = None;
+            Ok(true)
+        }
+        1 => {
+            tracing::info!("user cancelled GlobalShortcuts BindShortcuts dialog");
+            state.error = None;
+            Ok(false)
+        }
+        other => Err(format!("BindShortcuts failed with response={other}")),
+    }
+}
+
 fn next_token(prefix: &str) -> String {
     let seq = TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}_{}_{seq}", std::process::id())
@@ -161,7 +203,23 @@ struct PortalContext {
     unique_name: String,
     portal_version: u32,
     session_handle: Option<OwnedObjectPath>,
+    bind_attempted: bool,
+    list_shortcuts_ok: bool,
     state: PortalShortcutState,
+}
+
+struct PendingBind {
+    request_path: String,
+    stream: zbus::proxy::SignalStream<'static>,
+    deadline: tokio::time::Instant,
+    from_configure: bool,
+}
+
+struct PendingBindOutcome {
+    request_path: String,
+    from_configure: bool,
+    timed_out: bool,
+    result: Result<(u32, HashMap<String, OwnedValue>), String>,
 }
 
 impl PortalContext {
@@ -205,6 +263,8 @@ impl PortalContext {
             unique_name,
             portal_version,
             session_handle: None,
+            bind_attempted: false,
+            list_shortcuts_ok: false,
             state: PortalShortcutState {
                 session_active: false,
                 registered: false,
@@ -261,9 +321,9 @@ impl PortalContext {
             .map_err(|e| format!("malformed {label} Request::Response: {e}"))
     }
 
-    async fn ensure_session(&mut self) -> Result<OwnedObjectPath, String> {
+    async fn ensure_session(&mut self) -> Result<(OwnedObjectPath, bool), String> {
         if let Some(handle) = self.session_handle.clone() {
-            return Ok(handle);
+            return Ok((handle, false));
         }
 
         let handle_token = next_token("koe_create");
@@ -299,6 +359,8 @@ impl PortalContext {
 
         let handle = extract_session_handle(&results)?;
         self.session_handle = Some(handle.clone());
+        self.bind_attempted = false;
+        self.list_shortcuts_ok = false;
         self.state.session_active = true;
         self.state.error = None;
 
@@ -306,10 +368,11 @@ impl PortalContext {
             tracing::debug!(error = %err, "initial ListShortcuts failed");
         }
 
-        Ok(handle)
+        Ok((handle, true))
     }
 
     async fn list_shortcuts(&mut self, session_handle: &OwnedObjectPath) -> Result<(), String> {
+        self.list_shortcuts_ok = false;
         let handle_token = next_token("koe_list");
         let req_path = portal_request_path(&self.unique_name, &handle_token);
         let response_stream = self.subscribe_request(&handle_token).await?;
@@ -344,14 +407,26 @@ impl PortalContext {
         self.state.registered = registered;
         self.state.trigger_description = trigger;
         self.state.error = None;
+        self.list_shortcuts_ok = true;
         Ok(())
     }
 
-    async fn bind_shortcuts(
+    async fn start_bind_shortcuts(
         &mut self,
-        session_handle: &OwnedObjectPath,
         parent_window: &str,
-    ) -> Result<bool, String> {
+        from_configure: bool,
+    ) -> Result<PendingBind, String> {
+        if needs_fresh_session_for_bind(self.session_handle.is_some(), self.bind_attempted) {
+            if self.session_handle.is_some() {
+                self.close_session().await;
+            }
+            self.ensure_session().await?;
+        }
+        let session_handle = self
+            .session_handle
+            .clone()
+            .ok_or_else(|| "GlobalShortcuts session is not active".to_string())?;
+
         let handle_token = next_token("koe_bind");
         let req_path = portal_request_path(&self.unique_name, &handle_token);
         let response_stream = self.subscribe_request(&handle_token).await?;
@@ -364,54 +439,51 @@ impl PortalContext {
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("handle_token", Value::from(handle_token.as_str()));
 
+        // Portal v2 only permits one BindShortcuts attempt per session.
+        self.bind_attempted = true;
+
         let returned = tokio::time::timeout(
             CONTROL_CALL_TIMEOUT,
             self.proxy.call::<_, _, OwnedObjectPath>(
                 "BindShortcuts",
-                &(session_handle, shortcuts, parent_window, options),
+                &(&session_handle, shortcuts, parent_window, options),
             ),
         )
         .await
         .map_err(|_| "BindShortcuts timed out".to_string())?
         .map_err(|e| format!("BindShortcuts failed: {e}"))?;
 
-        let (code, results) = Self::wait_response(
-            response_stream,
-            &req_path,
-            returned,
-            INTERACTIVE_REQUEST_TIMEOUT,
-            "BindShortcuts",
-        )
-        .await?;
-
-        match code {
-            0 => {
-                let parsed = extract_shortcuts(&results);
-                let (registered, trigger) = parse_shortcut_list(&parsed, CLIPBOARD_SHORTCUT_ID);
-                self.state.registered = registered;
-                self.state.trigger_description = trigger;
-                self.state.error = None;
-                Ok(true)
-            }
-            1 => {
-                tracing::info!("user cancelled GlobalShortcuts BindShortcuts dialog");
-                Ok(false)
-            }
-            other => Err(format!("BindShortcuts failed with response={other}")),
+        if returned.as_str() != req_path {
+            tracing::debug!(
+                expected = %req_path,
+                actual = returned.as_str(),
+                method = "BindShortcuts",
+                "portal returned unexpected request handle path"
+            );
         }
+
+        Ok(PendingBind {
+            request_path: returned.as_str().to_string(),
+            stream: response_stream,
+            deadline: tokio::time::Instant::now() + INTERACTIVE_REQUEST_TIMEOUT,
+            from_configure,
+        })
     }
 
     async fn configure_shortcuts(
         &mut self,
-        session_handle: &OwnedObjectPath,
         parent_window: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<PendingBind>, String> {
+        let session_handle = self
+            .session_handle
+            .clone()
+            .ok_or_else(|| "GlobalShortcuts session is not active".to_string())?;
         let options: HashMap<&str, Value<'_>> = HashMap::new();
         let res = tokio::time::timeout(
             CONTROL_CALL_TIMEOUT,
             self.proxy.call::<_, _, ()>(
                 "ConfigureShortcuts",
-                &(session_handle, parent_window, options),
+                &(&session_handle, parent_window, options),
             ),
         )
         .await
@@ -420,22 +492,24 @@ impl PortalContext {
         match res {
             Ok(()) => {
                 self.state.error = None;
-                Ok(())
+                Ok(None)
             }
             Err(err) if is_unknown_method_error(&err) => {
                 tracing::info!(
                     error = %err,
                     "ConfigureShortcuts unsupported; falling back to BindShortcuts"
                 );
-                self.bind_shortcuts(session_handle, parent_window)
+                self.start_bind_shortcuts(parent_window, true)
                     .await
-                    .map(|_| ())
+                    .map(Some)
             }
             Err(err) => Err(format!("ConfigureShortcuts failed: {err}")),
         }
     }
 
     async fn close_session(&mut self) {
+        self.bind_attempted = false;
+        self.list_shortcuts_ok = false;
         let Some(handle) = self.session_handle.take() else {
             self.state.session_active = false;
             return;
@@ -497,33 +571,63 @@ async fn register_host_app_id(conn: &zbus::Connection, app_id: &str) {
     }
 }
 
-async fn handle_set_enabled(
+async fn close_portal_request(conn: &zbus::Connection, request_path: &str) {
+    let built = zbus::proxy::Builder::<zbus::Proxy<'static>>::new(conn)
+        .destination(PORTAL_BUS_NAME)
+        .and_then(|b| b.path(request_path))
+        .and_then(|b| b.interface(PORTAL_REQUEST_INTERFACE));
+    let Ok(builder) = built else {
+        return;
+    };
+    let Ok(req_proxy) = builder.cache_properties(CacheProperties::No).build().await else {
+        return;
+    };
+    let _ = tokio::time::timeout(
+        CONTROL_CALL_TIMEOUT,
+        req_proxy.call::<_, _, ()>("Close", &()),
+    )
+    .await;
+}
+
+async fn handle_enable(
     ctx: &mut PortalContext,
-    enabled: bool,
     prompt_bind_if_unregistered: bool,
     event_tx: &mpsc::UnboundedSender<PortalShortcutEvent>,
-) {
-    if !enabled {
-        ctx.close_session().await;
-        ctx.emit_state(event_tx);
-        return;
-    }
-
-    let handle = match ctx.ensure_session().await {
-        Ok(handle) => handle,
+) -> Option<PendingBind> {
+    let (handle, created_new) = match ctx.ensure_session().await {
+        Ok(res) => res,
         Err(err) => {
             tracing::warn!(error = %err, "failed to create GlobalShortcuts session");
             ctx.state.session_active = false;
             ctx.state.error = Some(err);
             ctx.emit_state(event_tx);
-            return;
+            return None;
         }
     };
     ctx.emit_state(event_tx);
 
-    if prompt_bind_if_unregistered && !ctx.state.registered {
-        match ctx.bind_shortcuts(&handle, "").await {
-            Ok(_) => ctx.emit_state(event_tx),
+    let list_ok = if created_new {
+        ctx.list_shortcuts_ok
+    } else if prompt_bind_if_unregistered {
+        let ok = match ctx.list_shortcuts(&handle).await {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::debug!(error = %err, "ListShortcuts failed before auto-bind check");
+                false
+            }
+        };
+        ctx.emit_state(event_tx);
+        ok
+    } else {
+        ctx.list_shortcuts_ok
+    };
+
+    if should_prompt_bind_on_enable(prompt_bind_if_unregistered, list_ok, ctx.state.registered) {
+        match ctx.start_bind_shortcuts("", false).await {
+            Ok(pending) => {
+                ctx.emit_state(event_tx);
+                return Some(pending);
+            }
             Err(err) => {
                 tracing::warn!(error = %err, "failed to bind GlobalShortcuts trigger");
                 ctx.state.error = Some(err);
@@ -531,38 +635,98 @@ async fn handle_set_enabled(
             }
         }
     }
+
+    None
 }
 
 async fn handle_open_configure(
     ctx: &mut PortalContext,
     parent_window: &str,
     event_tx: &mpsc::UnboundedSender<PortalShortcutEvent>,
-) {
-    let handle = match ctx.ensure_session().await {
-        Ok(handle) => handle,
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to ensure GlobalShortcuts session for configure");
-            ctx.state.session_active = false;
-            ctx.state.error = Some(err.clone());
-            ctx.emit_state(event_tx);
-            let _ = event_tx.send(PortalShortcutEvent::ConfigureFailed(err));
-            return;
-        }
-    };
+) -> Option<PendingBind> {
+    if let Err(err) = ctx.ensure_session().await {
+        tracing::warn!(error = %err, "failed to ensure GlobalShortcuts session for configure");
+        ctx.state.session_active = false;
+        ctx.state.error = Some(err.clone());
+        ctx.emit_state(event_tx);
+        let _ = event_tx.send(PortalShortcutEvent::ConfigureFailed(err));
+        return None;
+    }
 
     let result = match decide_configure_action(ctx.state.registered, ctx.portal_version) {
-        ConfigureAction::Bind => ctx.bind_shortcuts(&handle, parent_window).await.map(|_| ()),
-        ConfigureAction::Configure => ctx.configure_shortcuts(&handle, parent_window).await,
+        ConfigureAction::Bind => ctx.start_bind_shortcuts(parent_window, true).await.map(Some),
+        ConfigureAction::Configure => ctx.configure_shortcuts(parent_window).await,
     };
 
     match result {
-        Ok(()) => ctx.emit_state(event_tx),
+        Ok(pending) => {
+            ctx.emit_state(event_tx);
+            pending
+        }
         Err(err) => {
             tracing::warn!(error = %err, "failed to open GlobalShortcuts configuration");
             ctx.state.error = Some(err.clone());
             ctx.emit_state(event_tx);
             let _ = event_tx.send(PortalShortcutEvent::ConfigureFailed(err));
+            None
         }
+    }
+}
+
+fn finish_bind_shortcuts(
+    ctx: &mut PortalContext,
+    result: Result<(u32, HashMap<String, OwnedValue>), String>,
+    from_configure: bool,
+    event_tx: &mpsc::UnboundedSender<PortalShortcutEvent>,
+) {
+    let outcome = result.and_then(|(code, results)| apply_bind_response(&mut ctx.state, code, &results));
+    match outcome {
+        Ok(_) => ctx.emit_state(event_tx),
+        Err(err) => {
+            let label = if from_configure {
+                "failed to open GlobalShortcuts configuration"
+            } else {
+                "failed to bind GlobalShortcuts trigger"
+            };
+            tracing::warn!(error = %err, "{label}");
+            ctx.state.error = Some(err.clone());
+            ctx.emit_state(event_tx);
+            if from_configure {
+                let _ = event_tx.send(PortalShortcutEvent::ConfigureFailed(err));
+            }
+        }
+    }
+}
+
+async fn next_pending_bind(pending: &mut Option<PendingBind>) -> PendingBindOutcome {
+    let Some(active) = pending.as_mut() else {
+        return std::future::pending().await;
+    };
+    let (timed_out, result) =
+        match tokio::time::timeout_at(active.deadline, active.stream.next()).await {
+            Err(_) => (
+                true,
+                Err("BindShortcuts Request::Response timed out".to_string()),
+            ),
+            Ok(None) => (
+                false,
+                Err("BindShortcuts Request::Response stream closed".to_string()),
+            ),
+            Ok(Some(msg)) => (
+                false,
+                msg.body()
+                    .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                    .map_err(|e| format!("malformed BindShortcuts Request::Response: {e}")),
+            ),
+        };
+    let completed = pending
+        .take()
+        .expect("pending bind must exist when completed");
+    PendingBindOutcome {
+        request_path: completed.request_path,
+        from_configure: completed.from_configure,
+        timed_out,
+        result,
     }
 }
 
@@ -611,8 +775,14 @@ async fn run_portal_shortcuts_loop(
         }
     };
 
-    if initial_enabled {
-        handle_set_enabled(&mut ctx, true, true, &event_tx).await;
+    let mut pending_bind: Option<PendingBind> = None;
+
+    if let Some(PortalShortcutCmd::SetEnabled {
+        enabled: true,
+        prompt_bind_if_unregistered,
+    }) = startup_enable_cmd(initial_enabled)
+    {
+        pending_bind = handle_enable(&mut ctx, prompt_bind_if_unregistered, &event_tx).await;
     } else {
         ctx.emit_state(&event_tx);
     }
@@ -622,16 +792,49 @@ async fn run_portal_shortcuts_loop(
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Some(PortalShortcutCmd::SetEnabled { enabled, prompt_bind_if_unregistered }) => {
-                        handle_set_enabled(&mut ctx, enabled, prompt_bind_if_unregistered, &event_tx).await;
+                        if enabled {
+                            if pending_bind.is_some() {
+                                tracing::debug!("ignoring SetEnabled(true) while BindShortcuts is in flight");
+                            } else {
+                                pending_bind = handle_enable(
+                                    &mut ctx,
+                                    prompt_bind_if_unregistered,
+                                    &event_tx,
+                                ).await;
+                            }
+                        } else {
+                            if let Some(pending) = pending_bind.take() {
+                                close_portal_request(&ctx.conn, &pending.request_path).await;
+                            }
+                            ctx.close_session().await;
+                            ctx.emit_state(&event_tx);
+                        }
                     }
                     Some(PortalShortcutCmd::OpenConfigure { parent_window }) => {
-                        handle_open_configure(&mut ctx, &parent_window, &event_tx).await;
+                        if pending_bind.is_some() {
+                            tracing::debug!("coalescing duplicate OpenConfigure while BindShortcuts is in flight");
+                        } else {
+                            pending_bind = handle_open_configure(
+                                &mut ctx,
+                                &parent_window,
+                                &event_tx,
+                            ).await;
+                        }
                     }
                     Some(PortalShortcutCmd::Shutdown) | None => {
+                        if let Some(pending) = pending_bind.take() {
+                            close_portal_request(&ctx.conn, &pending.request_path).await;
+                        }
                         ctx.close_session().await;
                         return;
                     }
                 }
+            }
+            outcome = next_pending_bind(&mut pending_bind) => {
+                if outcome.timed_out {
+                    close_portal_request(&ctx.conn, &outcome.request_path).await;
+                }
+                finish_bind_shortcuts(&mut ctx, outcome.result, outcome.from_configure, &event_tx);
             }
             sig = next_optional(&mut activated_stream) => {
                 let Some(msg) = sig else {
@@ -754,5 +957,64 @@ mod tests {
         assert_eq!(decide_configure_action(true, 1), ConfigureAction::Bind);
         assert_eq!(decide_configure_action(true, 2), ConfigureAction::Configure);
         assert_eq!(decide_configure_action(true, 3), ConfigureAction::Configure);
+    }
+
+    #[test]
+    fn needs_fresh_session_for_bind_requires_new_session_after_attempt() {
+        assert!(needs_fresh_session_for_bind(false, false));
+        assert!(needs_fresh_session_for_bind(false, true));
+        assert!(!needs_fresh_session_for_bind(true, false));
+        assert!(needs_fresh_session_for_bind(true, true));
+    }
+
+    #[test]
+    fn startup_enable_cmd_never_prompts_bind_dialog() {
+        assert_eq!(startup_enable_cmd(false), None);
+        assert_eq!(
+            startup_enable_cmd(true),
+            Some(PortalShortcutCmd::SetEnabled {
+                enabled: true,
+                prompt_bind_if_unregistered: false,
+            })
+        );
+    }
+
+    #[test]
+    fn should_prompt_bind_on_enable_requires_successful_list_and_unregistered() {
+        assert!(should_prompt_bind_on_enable(true, true, false));
+        assert!(!should_prompt_bind_on_enable(false, true, false));
+        assert!(!should_prompt_bind_on_enable(true, false, false));
+        assert!(!should_prompt_bind_on_enable(true, true, true));
+    }
+
+    #[test]
+    fn apply_bind_response_clears_stale_error_on_cancel_and_success() {
+        let mut state = PortalShortcutState {
+            session_active: true,
+            registered: false,
+            trigger_description: None,
+            available: true,
+            error: Some("stale error".to_string()),
+        };
+        let empty = HashMap::new();
+        assert_eq!(apply_bind_response(&mut state, 1, &empty), Ok(false));
+        assert_eq!(state.error, None);
+        assert!(!state.registered);
+
+        state.error = Some("another stale error".to_string());
+        let mut props = HashMap::new();
+        props.insert("trigger_description".to_string(), owned_str("Super+V"));
+        let shortcuts = vec![(CLIPBOARD_SHORTCUT_ID.to_string(), props)];
+        let mut results = HashMap::new();
+        results.insert(
+            "shortcuts".to_string(),
+            OwnedValue::try_from(Value::from(shortcuts)).expect("shortcuts should convert"),
+        );
+        assert_eq!(apply_bind_response(&mut state, 0, &results), Ok(true));
+        assert_eq!(state.error, None);
+        assert!(state.registered);
+        assert_eq!(state.trigger_description.as_deref(), Some("Super+V"));
+
+        assert!(apply_bind_response(&mut state, 2, &empty).is_err());
     }
 }
