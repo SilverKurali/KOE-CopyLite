@@ -10,12 +10,12 @@
 
 ### 主要特性
 
-- **官方 XDG Desktop Portal `GlobalShortcuts` v2 集成**：使用独立 Session D-Bus 连接向 `org.freedesktop.host.portal.Registry` 注册应用 ID（`org.silverkurali.KoeCopyLite`），通过 `org.freedesktop.portal.GlobalShortcuts` 管理全局快捷键（默认建议触发键 `LOGO+v` 即 `Super+V`），完全不篡改 GNOME GSettings，也不在扩展中使用按键抓取 hack。
+- **官方 XDG Desktop Portal `GlobalShortcuts` v2 集成**：使用独立 Session D-Bus 连接向 `org.freedesktop.host.portal.Registry` 注册应用 ID（`org.silverkurali.KoeCopyLite`），通过 `org.freedesktop.portal.GlobalShortcuts` 管理全局快捷键（默认建议触发键 `LOGO+v` 即 `Super+V`），并在首次绑定后自动记录状态以便重启后静默重新激活；完全不篡改 GNOME GSettings，也不在扩展中使用按键抓取 hack。
 - **GNOME Shell 原生浮层与 Wayland 桥接 (`koe-copylite@silverkurali.org`)**：
-  - `clipboardPopup.js`：在 `Main.layoutManager.uiGroup` 上渲染 `356 × 420 px`、22 px 圆角 Style B 原生浮层（使用 `Main.pushModal(..., { actionMode: Shell.ActionMode.POPUP })`），不创建 Wayland `Meta.Window`，不会抢占 `focus_app`，彻底避免触发 Dash-to-Dock 弹出；支持深/浅色主题自动跟随、多显示器与 HiDPI 工作区贴边裁剪，以及键盘导航（↑/↓/Enter/Delete/Esc）与点击/触摸外部关闭。
-  - `clipboardBridge.js`：负责 Mutter `Meta.Selection` 后台监听与读写文本/图片（PNG / JPEG / WebP / BMP，上限 10 MiB）、窗口定位快照（`GetPlacementSnapshot`）、原窗口焦点恢复以及 Clutter 虚拟键盘自动粘贴；不包含任何快捷键逻辑，`disable()` / `destroy()`（锁屏/解锁）严格同步。
-  - **GTK4 + Libadwaita 离线兜底**：当扩展未启用或未就绪时自动回退至 GTK4 浮窗（`koe-copylite-ui`）。
-- **智能定位与自动粘贴**：根据当前焦点窗口、指针位置与工作区边界定位浮窗；选中条目后写回剪贴板（标记内部源避免回环）、恢复原窗口焦点，并通过 Clutter 虚拟键盘延迟 70 ms 发送 `Ctrl+V`（终端自动识别并发送 `Ctrl+Shift+V`）。
+  - `clipboardPopup.js`：在 `Main.layoutManager.uiGroup` 上渲染 `356 × 420 px`、22 px 圆角 Style B 原生浮层（使用 `Main.pushModal(..., { actionMode: Shell.ActionMode.POPUP })`），不创建 Wayland `Meta.Window`，不会抢占 `focus_app`，彻底避免触发 Dash-to-Dock 弹出；支持深/浅色主题自动跟随、多显示器与 HiDPI 工作区贴边裁剪、基于 `Graphene.Point` 锚点的 `200 ms` 呼吸入场 / `160 ms` 退场微缩放过渡，以及键盘导航（↑/↓/Enter/Delete/Esc）与点击/触摸外部关闭。
+  - `clipboardBridge.js`：负责 Mutter `Meta.Selection` 后台监听与读写文本/图片（PNG / JPEG / WebP / BMP，上限 10 MiB）、Wayland 光标/焦点窗口定位快照（`GetPlacementSnapshot`）、原窗口焦点恢复以及预热 Clutter 虚拟键盘自动粘贴；不包含任何快捷键逻辑，`disable()` / `destroy()`（锁屏/解锁）严格同步。
+  - **GTK4 + Libadwaita 离线兜底与嵌入式大图视图**：当扩展未启用或未就绪时自动回退至 GTK4 浮窗（`koe-copylite-ui`）；同时提供 `ExpandedHistory` 扩展布局模式，供宿主应用（如 Koe 主窗口）完整展示大幅图片与长文本卡片。
+- **智能定位与极速自动粘贴**：优先按 Wayland 光标（`text-input-v3` / IBus）位置就近定位，未获取光标时自动回退至焦点窗口/指针与工作区安全边界；选中条目后写回剪贴板（标记内部源避免回环），若原窗口已聚焦则跳过冗余激活并以 **20 ms** 极速经预热 Clutter 虚拟键盘发送 `Ctrl+V`（仅切换焦点时等待 **70 ms**，终端自动识别并发送 `Ctrl+Shift+V`）。
 - **隐私保护与双层防污染抑制**：自动跳过带 `x-kde-passwordManagerHint = secret` 的敏感密码管理器内容；提供 `ClipboardSuppressor` 双层防污染抑制接口（时间冷却窗口 + SHA-256 文本内容抑制），便于宿主应用（如 Koe 语音输入）隔离内部剪贴板写入。
 - **本地持久化与可嵌入架构**：SQLite WAL 存储（最多 50 条未固定条目 + 固定置顶保护 + SHA-256 去重），支持图片解码尺寸/内存防护与缩略图 LRU 缓存。`koe-copylite-core`（可选 `portal` feature，默认零 Tokio/zbus）、`koe-copylite-ui` 以及共享扩展模块（`clipboardBridge.js`、`clipboardPopup.js`、`stylesheet.css`）均可直接复用于 Koe 主应用。
 
@@ -66,12 +66,12 @@ koe-copylite --quit               # 通知正在运行的实例优雅退出
 
 ### Features
 
-- **Official XDG Desktop Portal `GlobalShortcuts` v2**: Opens a dedicated Session D-Bus connection, registers `org.silverkurali.KoeCopyLite` via `org.freedesktop.host.portal.Registry`, and binds/configures global shortcuts (`LOGO+v` preferred trigger) through `org.freedesktop.portal.GlobalShortcuts`. No GSettings mutations and no Shell key-grab hacks.
+- **Official XDG Desktop Portal `GlobalShortcuts` v2**: Opens a dedicated Session D-Bus connection, registers `org.silverkurali.KoeCopyLite` via `org.freedesktop.host.portal.Registry`, binds/configures global shortcuts (`LOGO+v` preferred trigger) through `org.freedesktop.portal.GlobalShortcuts`, and persists a lightweight bound marker so subsequent logins silently re-arm the shortcut without popping dialogs. No GSettings mutations and no Shell key-grab hacks.
 - **Native GNOME Shell Overlay & Wayland Bridge (`koe-copylite@silverkurali.org`)**:
-  - `clipboardPopup.js`: Renders the `356 × 420 px` (22 px radius) Style B overlay directly in `Main.layoutManager.uiGroup` using `Main.pushModal(..., { actionMode: Shell.ActionMode.POPUP })`. Because no Wayland `Meta.Window` is created, `focus_app` is never stolen and Dash-to-Dock is never triggered. Supports automatic light/dark theme sync, multi-monitor and HiDPI work-area clamping, keyboard navigation (↑/↓/Enter/Delete/Esc), and outside click/touch dismissal.
-  - `clipboardBridge.js`: Handles Mutter `Meta.Selection` monitoring/read/write (text + PNG/JPEG/WebP/BMP up to 10 MiB), `GetPlacementSnapshot`, previous-window focus restoration, and virtual-keyboard paste. Contains zero shortcut logic; `disable()` / `destroy()` (screen lock/unlock) is strictly synchronous.
-  - **GTK4 + Libadwaita Offline Fallback**: Automatically falls back to the GTK4 popup (`koe-copylite-ui`) when the extension is not active.
-- **Smart Placement & Auto-Paste**: Positions the popup near the focused window or pointer inside the monitor work area. Activating an item restores the clipboard (marking internal sources to avoid feedback loops), refocuses the previous window, and injects `Ctrl+V` (or `Ctrl+Shift+V` for known terminals) after a 70 ms delay via a Clutter virtual keyboard.
+  - `clipboardPopup.js`: Renders the `356 × 420 px` (22 px radius) Style B overlay directly in `Main.layoutManager.uiGroup` using `Main.pushModal(..., { actionMode: Shell.ActionMode.POPUP })`. Because no Wayland `Meta.Window` is created, `focus_app` is never stolen and Dash-to-Dock is never triggered. Supports automatic light/dark theme sync, multi-monitor and HiDPI work-area clamping, anchor-pivoted `Graphene.Point` micro-scale breathing transitions (`200 ms` enter / `160 ms` exit), keyboard navigation (↑/↓/Enter/Delete/Esc), and outside click/touch dismissal.
+  - `clipboardBridge.js`: Handles Mutter `Meta.Selection` monitoring/read/write (text + PNG/JPEG/WebP/BMP up to 10 MiB), Wayland caret/window `GetPlacementSnapshot`, previous-window focus restoration, and pre-warmed Clutter virtual-keyboard paste. Contains zero shortcut logic; `disable()` / `destroy()` (screen lock/unlock) is strictly synchronous.
+  - **GTK4 + Libadwaita Offline Fallback & Embedded Expanded View**: Automatically falls back to the GTK4 popup (`koe-copylite-ui`) when the extension is inactive, and exposes an `ExpandedHistory` layout mode for host apps (such as Koe) to render full-width image previews and expanded cards.
+- **Smart Caret Placement & Low-Latency Auto-Paste**: Anchors near the active Wayland text caret (`text-input-v3` / IBus) when available, falling back to the focused window or pointer inside the monitor work area. Activating an item restores the clipboard (marking internal sources to avoid feedback loops) and injects `Ctrl+V` (or `Ctrl+Shift+V` for known terminals) via the pre-warmed Clutter virtual keyboard in **20 ms** when the target window is already focused (**70 ms** only when switching focus).
 - **Privacy & Double-Layer Anti-Pollution**: Skips payloads marked with `x-kde-passwordManagerHint = secret` and exposes `ClipboardSuppressor` (cooldown window + SHA-256 text content suppression) so host apps such as Koe can keep internal clipboard writes out of history.
 - **Local Persistence & Reusable Crates**: SQLite WAL storage (50 unpinned items + pinned-item protection + SHA-256 deduplication), bounded image decoding limits, and cached downscaled thumbnails. `koe-copylite-core` keeps `default = []` (zero Tokio/zbus unless the optional `portal` feature is enabled), making core, UI, and the shared extension modules (`clipboardBridge.js`, `clipboardPopup.js`, `stylesheet.css`) directly reusable inside Koe.
 
@@ -88,7 +88,7 @@ koe-copylite --quit               # 通知正在运行的实例优雅退出
 ./scripts/uninstall.sh   # stop service, remove extension, desktop entry, and binary (keeps user data)
 ```
 
-If GNOME Shell has not yet scanned the newly installed extension (or after upgrading extension files), log out and log back in once, then run `gnome-extensions enable koe-copylite@silverkurali.org`.
+If GNOME Shell has not yet scanned the newly installed extension (or after upgrading extension files), log out and log back in once, then run `gnome-extensions enable koe@silverkurali.org`.
 
 ### CLI Usage
 
