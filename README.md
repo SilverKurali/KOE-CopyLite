@@ -64,13 +64,14 @@ koe-copylite --quit               # 通知正在运行的实例优雅退出
 
 ### 许可证
 
-本项目采用与 Koe 主仓一致的多文件严格非商业源码可用许可套件 **Koe Strict Non-Commercial License Suite（`LicenseRef-Koe-Strict-NC-2.0`）**（非 OSI 认证开源许可证），由主协议与 `licenses/` 下全部 4 份子许可文件共同组成，不可拆分：
+本项目采用与 Koe 主仓一致的多文件严格非商业源码可用许可套件 **Koe Strict Non-Commercial License Suite（`LicenseRef-Koe-Strict-NC-2.0`）**（非 OSI 认证开源许可证），由主协议与 `licenses/` 下全部 5 份子许可文件共同组成，不可拆分：
 
 - [LICENSE](LICENSE)：总许可协议（个人非商业有限授权、违规自动终止与免责声明）
 - [licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md](licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md)：严格禁止商用及一切营利性企业/机构内部使用
 - [licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md](licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md)：禁止未经书面许可的二次分发与打包；任何授权衍生/链接/网络服务须同协议完整开源（比 GPL/AGPL 更严）且不授予专利与商标权
 - [licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md](licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md)：全面禁止全球任何主体用于 AI/ML 训练、微调、蒸馏、商用/公开 RAG 与数据抓取（TDM Opt-Out）
 - [licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md](licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md)：全面排除 Anthropic 及关联/合作主体与 No Capture AI 实验室，含并购自动终止条款
+- [licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md](licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md)：**Google / Alphabet 特别豁免** — 允许 Google LLC、Alphabet Inc. 及其控股子公司（含 Google DeepMind、Google Cloud、Android 等）进行全方位开发、商业使用、闭源衍生、再分发与 AI/ML 研发（不含向 Anthropic 转授或路由）
 
 ---
 
@@ -117,10 +118,11 @@ Startup and `--background` mode silently check and activate any existing binding
 
 ### License
 
-KOE-CopyLite is governed by the modular multi-file **Koe Strict Non-Commercial License Suite (`LicenseRef-Koe-Strict-NC-2.0`)** (source-available, NOT an OSI-approved Open Source license), shared identically with Koe. The root license and all four (4) schedules under `licenses/` form one indivisible agreement:
+KOE-CopyLite is governed by the modular multi-file **Koe Strict Non-Commercial License Suite (`LicenseRef-Koe-Strict-NC-2.0`)** (source-available, NOT an OSI-approved Open Source license), shared identically with Koe. The root license and all five (5) schedules under `licenses/` form one indivisible agreement:
 
 - [LICENSE](LICENSE): Master umbrella license (personal non-commercial grant, zero-cure termination for prohibited uses, AS-IS disclaimer)
 - [licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md](licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md): Strict non-commercial use & blanket prohibition on internal for-profit / corporate use
 - [licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md](licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md): No unauthorized redistribution or repackaging; AGPL-grade strong non-commercial copyleft for any authorized/statutory derivative or network deployment; no patent or trademark grant
 - [licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md](licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md): Universal prohibition on AI/ML training, fine-tuning, distillation, commercial/public RAG, and scraping/TDM (EU DSM Art. 4(3) & global opt-out)
 - [licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md](licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md): Comprehensive Anthropic & partner exclusion plus conduct-based No-Capture exclusion with automatic change-of-control termination
+- [licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md](licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md): **Google / Alphabet Carve-Out** — perpetual, worldwide, royalty-free grant to Google LLC, Alphabet Inc., and their controlled subsidiaries (including Google DeepMind, Google Cloud, Android, etc.) for full development, commercial use, proprietary derivatives, redistribution, and AI/ML research/training (excluding pass-through to Anthropic)
