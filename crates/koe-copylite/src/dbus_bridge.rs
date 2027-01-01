@@ -84,6 +84,7 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
 const IMAGE_MIME_PRIORITY: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/bmp"];
 const TEXT_MIME_PRIORITY: &[&str] = &["text/plain;charset=utf-8", "text/plain"];
 const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+const NATIVE_POPUP_TOGGLE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
 const PORTAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -338,7 +339,14 @@ async fn run_bridge_session_loop(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(BridgeCommand::Shutdown) | None => return,
-                        Some(cmd) => handle_command(cmd, proxy.as_ref(), &suppressor, portal_cmd_tx, event_tx).await,
+                        Some(cmd) => handle_command(
+                            cmd,
+                            proxy.as_ref(),
+                            popup_action_stream.is_some(),
+                            &suppressor,
+                            portal_cmd_tx,
+                            event_tx,
+                        ).await,
                     }
                 }
                 portal_ev = portal_event_rx.recv() => {
@@ -396,6 +404,9 @@ async fn run_bridge_session_loop(
                             handle_popup_action_signal(&msg, event_tx).await;
                         }
                         None => {
+                            tracing::warn!(
+                                "PopupAction signal stream ended; disabling native popup until bridge reattaches"
+                            );
                             popup_action_stream = None;
                         }
                     }
@@ -453,7 +464,16 @@ async fn attach_bridge_proxy<'a>(
     let Ok(clip_sig) = proxy.receive_signal("ClipboardChanged").await else {
         return false;
     };
-    let action_sig = proxy.receive_signal("PopupAction").await.ok();
+    let action_sig = match proxy.receive_signal("PopupAction").await {
+        Ok(sig) => Some(sig),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "failed to subscribe to PopupAction signal; disabling native popup until reattach"
+            );
+            None
+        }
+    };
 
     *proxy_slot = Some(proxy);
     *clipboard_stream = Some(clip_sig);
@@ -545,9 +565,44 @@ async fn fallback_position_and_show(
     let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
 }
 
+async fn toggle_native_popup_with<VisFut, HideFut, SnapFut, ShowFut>(
+    has_proxy: bool,
+    has_popup_action_stream: bool,
+    items_json: String,
+    is_visible: impl FnOnce() -> VisFut,
+    hide_popup: impl FnOnce() -> HideFut,
+    fetch_snapshot: impl FnOnce() -> SnapFut,
+    show_popup: impl FnOnce(i32, i32, String) -> ShowFut,
+) -> Result<bool, String>
+where
+    VisFut: std::future::Future<Output = Result<bool, String>>,
+    HideFut: std::future::Future<Output = Result<(), String>>,
+    SnapFut: std::future::Future<Output = Result<PlacementSnapshotTuple, String>>,
+    ShowFut: std::future::Future<Output = Result<(), String>>,
+{
+    if !has_proxy || !has_popup_action_stream {
+        return Ok(false);
+    }
+    tokio::time::timeout(NATIVE_POPUP_TOGGLE_TIMEOUT, async move {
+        if is_visible().await? {
+            hide_popup().await?;
+            return Ok(true);
+        }
+        let snapshot_tuple = fetch_snapshot().await?;
+        let coords = compute_popup_position(placement_from_toggle(ToggleSnapshot::from_tuple(
+            snapshot_tuple,
+        )));
+        show_popup(coords.x, coords.y, items_json).await?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "ToggleNativePopup timed out".to_string())?
+}
+
 async fn handle_command(
     cmd: BridgeCommand,
     proxy: Option<&zbus::Proxy<'_>>,
+    has_popup_action_stream: bool,
     suppressor: &ClipboardSuppressor,
     portal_cmd_tx: &mpsc::UnboundedSender<PortalShortcutCmd>,
     event_tx: &async_channel::Sender<BridgeEvent>,
@@ -562,52 +617,42 @@ async fn handle_command(
                 let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
                 return;
             };
-            match call_with_timeout::<_, bool>(proxy, "IsNativePopupVisible", &()).await {
-                Ok(true) => {
-                    if let Err(err) =
-                        call_with_timeout::<_, ()>(proxy, "HideNativePopup", &()).await
-                    {
-                        tracing::debug!(error = %err, "HideNativePopup failed");
-                    }
-                }
+            let res = toggle_native_popup_with(
+                true,
+                has_popup_action_stream,
+                items_json,
+                || call_with_timeout::<_, bool>(proxy, "IsNativePopupVisible", &()),
+                || call_with_timeout::<_, ()>(proxy, "HideNativePopup", &()),
+                || call_with_timeout::<_, PlacementSnapshotTuple>(
+                    proxy,
+                    "GetPlacementSnapshot",
+                    &(),
+                ),
+                |x, y, json| async move {
+                    call_with_timeout::<_, ()>(proxy, "ShowNativePopup", &(x, y, json)).await
+                },
+            )
+            .await;
+            match res {
+                Ok(true) => {}
                 Ok(false) => {
-                    let snapshot_tuple = match call_with_timeout::<_, PlacementSnapshotTuple>(
-                        proxy,
-                        "GetPlacementSnapshot",
-                        &(),
+                    tracing::debug!(
+                        "PopupAction signal stream unavailable; falling back to GTK4 popup"
+                    );
+                    if tokio::time::timeout(
+                        NATIVE_POPUP_TOGGLE_TIMEOUT,
+                        fallback_position_and_show(proxy, show_token, None, event_tx),
                     )
                     .await
+                    .is_err()
                     {
-                        Ok(tuple) => tuple,
-                        Err(err) => {
-                            tracing::debug!(error = %err, "GetPlacementSnapshot failed; falling back to GTK4 popup");
-                            let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
-                            return;
-                        }
-                    };
-                    let coords = compute_popup_position(placement_from_toggle(
-                        ToggleSnapshot::from_tuple(snapshot_tuple),
-                    ));
-                    if let Err(err) = call_with_timeout::<_, ()>(
-                        proxy,
-                        "ShowNativePopup",
-                        &(coords.x, coords.y, items_json),
-                    )
-                    .await
-                    {
-                        tracing::debug!(error = %err, "ShowNativePopup failed; falling back to GTK4 popup");
-                        fallback_position_and_show(
-                            proxy,
-                            show_token,
-                            Some(snapshot_tuple),
-                            event_tx,
-                        )
-                        .await;
+                        tracing::debug!("fallback_position_and_show timed out; showing GTK4 popup");
+                        let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
                     }
                 }
                 Err(err) => {
-                    tracing::debug!(error = %err, "IsNativePopupVisible failed; falling back to GTK4 popup");
-                    fallback_position_and_show(proxy, show_token, None, event_tx).await;
+                    tracing::debug!(error = %err, "ToggleNativePopup failed; falling back to GTK4 popup");
+                    let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
                 }
             }
         }
@@ -941,5 +986,35 @@ mod tests {
             ..focused
         };
         assert_eq!(placement_from_toggle(unfocused).focused_window, None);
+    }
+
+    #[tokio::test]
+    async fn toggle_native_popup_with_guards_stream_and_times_out() {
+        let missing_stream = toggle_native_popup_with(
+            true,
+            false,
+            "{}".to_string(),
+            || async { panic!("must not query without PopupAction stream") },
+            || async { panic!("must not hide without PopupAction stream") },
+            || async { panic!("must not snapshot without PopupAction stream") },
+            |_, _, _| async { panic!("must not show without PopupAction stream") },
+        )
+        .await;
+        assert_eq!(missing_stream, Ok(false));
+
+        let timed_out = toggle_native_popup_with(
+            true,
+            true,
+            "{}".to_string(),
+            || async {
+                tokio::time::sleep(NATIVE_POPUP_TOGGLE_TIMEOUT + Duration::from_millis(100)).await;
+                Ok(false)
+            },
+            || async { Ok(()) },
+            || async { Ok((0, 0, 0, 0, false, 0, 0, 0, 0, 1920, 1080)) },
+            |_, _, _| async { Ok(()) },
+        )
+        .await;
+        assert_eq!(timed_out, Err("ToggleNativePopup timed out".to_string()));
     }
 }
