@@ -1,0 +1,7 @@
+{
+  "uuid": "koe-copylite@silverkurali.org",
+  "name": "KOE CopyLite Bridge",
+  "description": "GNOME Shell Wayland clipboard, Super+V shortcut, popup positioning, and auto-paste bridge for KOE-CopyLite",
+  "shell-version": ["50", "51"],
+  "url": "https://github.com/SilverKurali/KOE-CopyLite"
+}

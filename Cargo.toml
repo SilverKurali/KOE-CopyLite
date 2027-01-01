@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/koe-copylite-core",
     "crates/koe-copylite-ui",
+    "crates/koe-copylite",
 ]
 
 [workspace.package]
@@ -11,14 +12,21 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+async-channel = "2"
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
 gtk4 = { version = "0.9", features = ["v4_12"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 koe-copylite-core = { path = "crates/koe-copylite-core" }
+koe-copylite-ui = { path = "crates/koe-copylite-ui" }
 libadwaita = { version = "0.7", features = ["v1_4"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
