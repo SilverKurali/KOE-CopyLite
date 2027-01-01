@@ -742,7 +742,8 @@ export class ClipboardOverlayPopup {
         if (this._destroyed || !this._visible)
             return Clutter.EVENT_PROPAGATE;
 
-        const superHeld = (mods & Clutter.ModifierType.SUPER_MASK) !== 0;
+        const superMask = Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
+        const superHeld = (mods & superMask) !== 0;
         if (symbol === Clutter.KEY_Escape ||
             (superHeld && (symbol === Clutter.KEY_v || symbol === Clutter.KEY_V))) {
             this.hide(true);
