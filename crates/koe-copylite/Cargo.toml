@@ -14,7 +14,7 @@ async-channel.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 gtk4.workspace = true
-koe-copylite-core.workspace = true
+koe-copylite-core = { workspace = true, features = ["portal"] }
 koe-copylite-ui.workspace = true
 libadwaita.workspace = true
 serde.workspace = true

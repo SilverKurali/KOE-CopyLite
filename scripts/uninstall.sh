@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+APP_ID="org.silverkurali.KoeCopyLite"
 EXT_UUID="koe-copylite@silverkurali.org"
 BIN_PATH="${HOME}/.local/bin/koe-copylite"
+APPS_DIR="${HOME}/.local/share/applications"
+DESKTOP_PATH="${APPS_DIR}/${APP_ID}.desktop"
 SERVICE_NAME="koe-copylite.service"
 SERVICE_PATH="${HOME}/.config/systemd/user/${SERVICE_NAME}"
 DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/koe-copylite"
-SCHEMA="org.gnome.shell.keybindings"
-KEY="toggle-message-tray"
 
 if command -v systemctl >/dev/null 2>&1; then
     echo "==> Stopping and disabling ${SERVICE_NAME}"
@@ -27,22 +28,10 @@ if command -v gnome-extensions >/dev/null 2>&1; then
 fi
 rm -rf "${HOME}/.local/share/gnome-shell/extensions/${EXT_UUID}"
 
-if command -v gsettings >/dev/null 2>&1; then
-    echo "==> Restoring <Super>v to ${SCHEMA} ${KEY}"
-    RESTORED_BINDINGS="$(python3 - "$(gsettings get "${SCHEMA}" "${KEY}")" <<'PY'
-import ast, sys
-
-raw = sys.argv[1].strip()
-if raw.startswith("@as"):
-    items = []
-else:
-    items = list(ast.literal_eval(raw))
-if not any(str(b).lower() == "<super>v" for b in items):
-    items.insert(0, "<Super>v")
-print("[" + ", ".join(repr(b) for b in items) + "]")
-PY
-)"
-    gsettings set "${SCHEMA}" "${KEY}" "${RESTORED_BINDINGS}"
+echo "==> Removing ${DESKTOP_PATH}"
+rm -f "${DESKTOP_PATH}"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${APPS_DIR}" >/dev/null 2>&1 || true
 fi
 
 echo "==> Removing ${BIN_PATH}"

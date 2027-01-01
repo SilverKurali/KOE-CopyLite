@@ -5,7 +5,7 @@ import {ClipboardBridge} from './clipboardBridge.js';
 export default class KoeCopyLiteExtension extends Extension {
     enable() {
         this._bridge = new ClipboardBridge();
-        this._bridge.enable({enabled: true, takeoverSuperV: true});
+        this._bridge.enable({enabled: true});
     }
 
     disable() {

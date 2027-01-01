@@ -1,14 +1,16 @@
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use koe_copylite_core::{
-    BRIDGE_BUS_NAME, BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, ClipboardStore,
-    ClipboardSuppressor, DEFAULT_SUPPRESSION_COOLDOWN, POPUP_HEIGHT, POPUP_WIDTH, PlacementInput,
-    Rect, SENSITIVE_MIME_HINT,
-};
 #[cfg(test)]
-use koe_copylite_core::{PopupCoords, compute_popup_position};
+use koe_copylite_core::PopupCoords;
+use koe_copylite_core::{
+    BRIDGE_BUS_NAME, BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, ClipboardStore, ClipboardSuppressor,
+    DEFAULT_SUPPRESSION_COOLDOWN, POPUP_HEIGHT, POPUP_WIDTH, PlacementInput, PortalShortcutCmd,
+    PortalShortcutEvent, Rect, SENSITIVE_MIME_HINT, STANDALONE_BUS_NAME, compute_popup_position,
+    spawn_portal_shortcuts_task,
+};
 use tokio::sync::mpsc;
 use zbus::fdo::DBusProxy;
 use zbus::proxy::CacheProperties;
@@ -30,14 +32,19 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
     </method>
     <method name="SetConfig">
       <arg type="b" direction="in" name="enabled"/>
-      <arg type="b" direction="in" name="takeover_super_v"/>
-      <arg type="b" direction="in" name="restore_on_disable"/>
     </method>
-    <method name="RestoreSystemSuperV">
-    </method>
-    <method name="GetSuperVStatus">
-      <arg type="b" direction="out" name="grabbed"/>
-      <arg type="b" direction="out" name="taken_over_from_message_tray"/>
+    <method name="GetPlacementSnapshot">
+      <arg type="i" direction="out" name="focused_x"/>
+      <arg type="i" direction="out" name="focused_y"/>
+      <arg type="i" direction="out" name="focused_w"/>
+      <arg type="i" direction="out" name="focused_h"/>
+      <arg type="b" direction="out" name="has_focused"/>
+      <arg type="i" direction="out" name="ptr_x"/>
+      <arg type="i" direction="out" name="ptr_y"/>
+      <arg type="i" direction="out" name="wa_x"/>
+      <arg type="i" direction="out" name="wa_y"/>
+      <arg type="i" direction="out" name="wa_w"/>
+      <arg type="i" direction="out" name="wa_h"/>
     </method>
     <method name="PositionPopup">
       <arg type="i" direction="in" name="x"/>
@@ -54,19 +61,6 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
     <signal name="ClipboardChanged">
       <arg type="as" name="mime_types"/>
     </signal>
-    <signal name="ToggleRequested">
-      <arg type="i" name="focused_x"/>
-      <arg type="i" name="focused_y"/>
-      <arg type="i" name="focused_w"/>
-      <arg type="i" name="focused_h"/>
-      <arg type="b" name="has_focused"/>
-      <arg type="i" name="ptr_x"/>
-      <arg type="i" name="ptr_y"/>
-      <arg type="i" name="wa_x"/>
-      <arg type="i" name="wa_y"/>
-      <arg type="i" name="wa_w"/>
-      <arg type="i" name="wa_h"/>
-    </signal>
   </interface>
 </node>"#;
 
@@ -74,6 +68,9 @@ const IMAGE_MIME_PRIORITY: &[&str] = &["image/png", "image/jpeg", "image/webp", 
 const TEXT_MIME_PRIORITY: &[&str] = &["text/plain;charset=utf-8", "text/plain"];
 const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
+const PORTAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+type PlacementSnapshotTuple = (i32, i32, i32, i32, bool, i32, i32, i32, i32, i32, i32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadKind {
@@ -96,9 +93,28 @@ pub struct ToggleSnapshot {
     pub wa_h: i32,
 }
 
+impl ToggleSnapshot {
+    pub fn from_tuple(t: PlacementSnapshotTuple) -> Self {
+        Self {
+            focused_x: t.0,
+            focused_y: t.1,
+            focused_w: t.2,
+            focused_h: t.3,
+            has_focused: t.4,
+            ptr_x: t.5,
+            ptr_y: t.6,
+            wa_x: t.7,
+            wa_y: t.8,
+            wa_w: t.9,
+            wa_h: t.10,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum BridgeCommand {
-    PositionAndShow { x: i32, y: i32, show_token: u64 },
+    PreparePopupToggle { show_token: u64 },
+    OpenConfigureShortcut { parent_window: String },
     ActivateAndPaste { mime: String, bytes: Vec<u8> },
     Shutdown,
 }
@@ -106,7 +122,7 @@ pub enum BridgeCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeEvent {
     HistoryChanged,
-    ToggleRequested { placement: PlacementInput },
+    TogglePopupRequested,
     ShowPopupNow { show_token: u64 },
 }
 
@@ -159,10 +175,11 @@ pub fn spawn_bridge_worker(
     store: Arc<ClipboardStore>,
     suppressor: ClipboardSuppressor,
     event_tx: async_channel::Sender<BridgeEvent>,
-) -> mpsc::UnboundedSender<BridgeCommand> {
+    portal_initial_enabled: bool,
+) -> (mpsc::UnboundedSender<BridgeCommand>, JoinHandle<()>) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("koe-copylite-dbus".into())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -176,11 +193,17 @@ pub fn spawn_bridge_worker(
                     return;
                 }
             };
-            runtime.block_on(run_bridge_loop(store, suppressor, event_tx, cmd_rx));
+            runtime.block_on(run_bridge_loop(
+                store,
+                suppressor,
+                event_tx,
+                cmd_rx,
+                portal_initial_enabled,
+            ));
         })
         .expect("failed to spawn D-Bus bridge thread");
 
-    cmd_tx
+    (cmd_tx, handle)
 }
 
 async fn run_bridge_loop(
@@ -188,13 +211,53 @@ async fn run_bridge_loop(
     suppressor: ClipboardSuppressor,
     event_tx: async_channel::Sender<BridgeEvent>,
     mut cmd_rx: mpsc::UnboundedReceiver<BridgeCommand>,
+    portal_initial_enabled: bool,
+) {
+    let (portal_cmd_tx, portal_cmd_rx) = mpsc::unbounded_channel();
+    let (portal_event_tx, mut portal_event_rx) = mpsc::unbounded_channel();
+    let portal_handle = spawn_portal_shortcuts_task(
+        STANDALONE_BUS_NAME.to_string(),
+        portal_initial_enabled,
+        portal_cmd_rx,
+        portal_event_tx,
+    );
+
+    run_bridge_session_loop(
+        store,
+        suppressor,
+        &event_tx,
+        &mut cmd_rx,
+        &portal_cmd_tx,
+        &mut portal_event_rx,
+    )
+    .await;
+
+    let _ = portal_cmd_tx.send(PortalShortcutCmd::Shutdown);
+    let _ = tokio::time::timeout(PORTAL_SHUTDOWN_TIMEOUT, portal_handle).await;
+}
+
+async fn run_bridge_session_loop(
+    store: Arc<ClipboardStore>,
+    suppressor: ClipboardSuppressor,
+    event_tx: &async_channel::Sender<BridgeEvent>,
+    cmd_rx: &mut mpsc::UnboundedReceiver<BridgeCommand>,
+    portal_cmd_tx: &mpsc::UnboundedSender<PortalShortcutCmd>,
+    portal_event_rx: &mut mpsc::UnboundedReceiver<PortalShortcutEvent>,
 ) {
     loop {
         let conn = match zbus::Connection::session().await {
             Ok(conn) => conn,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to connect to session D-Bus; retrying");
-                if wait_or_handle_offline(&mut cmd_rx, &event_tx, RECONNECT_BACKOFF).await {
+                if wait_or_handle_offline(
+                    cmd_rx,
+                    portal_cmd_tx,
+                    portal_event_rx,
+                    event_tx,
+                    RECONNECT_BACKOFF,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -205,7 +268,15 @@ async fn run_bridge_loop(
             Ok(proxy) => proxy,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to build DBusProxy; retrying");
-                if wait_or_handle_offline(&mut cmd_rx, &event_tx, RECONNECT_BACKOFF).await {
+                if wait_or_handle_offline(
+                    cmd_rx,
+                    portal_cmd_tx,
+                    portal_event_rx,
+                    event_tx,
+                    RECONNECT_BACKOFF,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -216,7 +287,15 @@ async fn run_bridge_loop(
             Ok(stream) => stream,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to subscribe to NameOwnerChanged; retrying");
-                if wait_or_handle_offline(&mut cmd_rx, &event_tx, RECONNECT_BACKOFF).await {
+                if wait_or_handle_offline(
+                    cmd_rx,
+                    portal_cmd_tx,
+                    portal_event_rx,
+                    event_tx,
+                    RECONNECT_BACKOFF,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -225,9 +304,8 @@ async fn run_bridge_loop(
 
         let mut proxy: Option<zbus::Proxy<'_>> = None;
         let mut clipboard_stream = None;
-        let mut toggle_stream = None;
 
-        if attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream, &mut toggle_stream).await {
+        if attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream).await {
             tracing::info!(bus = BRIDGE_BUS_NAME, "connected to GNOME Shell clipboard bridge");
         } else {
             tracing::info!(bus = BRIDGE_BUS_NAME, "waiting for GNOME Shell clipboard bridge");
@@ -238,7 +316,12 @@ async fn run_bridge_loop(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(BridgeCommand::Shutdown) | None => return,
-                        Some(cmd) => handle_command(cmd, proxy.as_ref(), &suppressor, &event_tx).await,
+                        Some(cmd) => handle_command(cmd, proxy.as_ref(), &suppressor, portal_cmd_tx, event_tx).await,
+                    }
+                }
+                portal_ev = portal_event_rx.recv() => {
+                    if let Some(ev) = portal_ev {
+                        handle_portal_event(ev, event_tx).await;
                     }
                 }
                 owner = owner_changes.next() => {
@@ -253,12 +336,11 @@ async fn run_bridge_loop(
                     }
                     if args.new_owner().is_some() {
                         tracing::info!(bus = BRIDGE_BUS_NAME, "bridge owner appeared; reattaching");
-                        attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream, &mut toggle_stream).await;
+                        attach_bridge_proxy(&conn, &mut proxy, &mut clipboard_stream).await;
                     } else {
                         tracing::info!(bus = BRIDGE_BUS_NAME, "bridge owner vanished");
                         proxy = None;
                         clipboard_stream = None;
-                        toggle_stream = None;
                     }
                 }
                 clip = next_optional_signal(&mut clipboard_stream) => {
@@ -270,7 +352,7 @@ async fn run_bridge_loop(
                                     &msg,
                                     &store,
                                     &suppressor,
-                                    &event_tx,
+                                    event_tx,
                                 ).await;
                             }
                         }
@@ -279,15 +361,31 @@ async fn run_bridge_loop(
                         }
                     }
                 }
-                tog = next_optional_signal(&mut toggle_stream) => {
-                    match tog {
-                        Some(msg) => handle_toggle_requested(&msg, &event_tx).await,
-                        None => {
-                            toggle_stream = None;
-                        }
-                    }
-                }
             }
+        }
+    }
+}
+
+async fn handle_portal_event(
+    event: PortalShortcutEvent,
+    event_tx: &async_channel::Sender<BridgeEvent>,
+) {
+    match event {
+        PortalShortcutEvent::Activated => {
+            let _ = event_tx.send(BridgeEvent::TogglePopupRequested).await;
+        }
+        PortalShortcutEvent::StateChanged(state) => {
+            tracing::info!(
+                available = state.available,
+                session_active = state.session_active,
+                registered = state.registered,
+                trigger = ?state.trigger_description,
+                error = ?state.error,
+                "GlobalShortcuts portal state updated"
+            );
+        }
+        PortalShortcutEvent::ConfigureFailed(err) => {
+            tracing::warn!(error = %err, "failed to configure GlobalShortcuts trigger");
         }
     }
 }
@@ -296,7 +394,6 @@ async fn attach_bridge_proxy<'a>(
     conn: &zbus::Connection,
     proxy_slot: &mut Option<zbus::Proxy<'a>>,
     clipboard_stream: &mut Option<zbus::proxy::SignalStream<'a>>,
-    toggle_stream: &mut Option<zbus::proxy::SignalStream<'a>>,
 ) -> bool {
     let built = zbus::proxy::Builder::<'_, zbus::Proxy<'a>>::new(conn)
         .destination(BRIDGE_BUS_NAME)
@@ -316,18 +413,16 @@ async fn attach_bridge_proxy<'a>(
     let Ok(clip_sig) = proxy.receive_signal("ClipboardChanged").await else {
         return false;
     };
-    let Ok(toggle_sig) = proxy.receive_signal("ToggleRequested").await else {
-        return false;
-    };
 
     *proxy_slot = Some(proxy);
     *clipboard_stream = Some(clip_sig);
-    *toggle_stream = Some(toggle_sig);
     true
 }
 
 async fn wait_or_handle_offline(
     cmd_rx: &mut mpsc::UnboundedReceiver<BridgeCommand>,
+    portal_cmd_tx: &mpsc::UnboundedSender<PortalShortcutCmd>,
+    portal_event_rx: &mut mpsc::UnboundedReceiver<PortalShortcutEvent>,
     event_tx: &async_channel::Sender<BridgeEvent>,
     delay: Duration,
 ) -> bool {
@@ -336,11 +431,19 @@ async fn wait_or_handle_offline(
     loop {
         tokio::select! {
             _ = &mut sleep => return false,
+            portal_ev = portal_event_rx.recv() => {
+                if let Some(ev) = portal_ev {
+                    handle_portal_event(ev, event_tx).await;
+                }
+            }
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Some(BridgeCommand::Shutdown) | None => return true,
-                    Some(BridgeCommand::PositionAndShow { show_token, .. }) => {
+                    Some(BridgeCommand::PreparePopupToggle { show_token }) => {
                         let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
+                    }
+                    Some(BridgeCommand::OpenConfigureShortcut { parent_window }) => {
+                        let _ = portal_cmd_tx.send(PortalShortcutCmd::OpenConfigure { parent_window });
                     }
                     Some(BridgeCommand::ActivateAndPaste { .. }) => {
                         tracing::warn!("clipboard bridge unavailable; cannot paste item");
@@ -355,24 +458,40 @@ async fn handle_command(
     cmd: BridgeCommand,
     proxy: Option<&zbus::Proxy<'_>>,
     suppressor: &ClipboardSuppressor,
+    portal_cmd_tx: &mpsc::UnboundedSender<PortalShortcutCmd>,
     event_tx: &async_channel::Sender<BridgeEvent>,
 ) {
     match cmd {
         BridgeCommand::Shutdown => {}
-        BridgeCommand::PositionAndShow { x, y, show_token } => {
+        BridgeCommand::PreparePopupToggle { show_token } => {
             if let Some(proxy) = proxy {
-                let res = tokio::time::timeout(
-                    BRIDGE_CALL_TIMEOUT,
-                    proxy.call::<_, _, ()>("PositionPopup", &(x, y)),
+                match call_with_timeout::<_, PlacementSnapshotTuple>(
+                    proxy,
+                    "GetPlacementSnapshot",
+                    &(),
                 )
-                .await;
-                if let Err(err) = res {
-                    tracing::debug!(error = %err, "PositionPopup timed out");
-                } else if let Ok(Err(err)) = res {
-                    tracing::debug!(error = %err, "PositionPopup failed");
+                .await
+                {
+                    Ok(snapshot_tuple) => {
+                        let coords = compute_popup_position(placement_from_toggle(
+                            ToggleSnapshot::from_tuple(snapshot_tuple),
+                        ));
+                        if let Err(err) =
+                            call_with_timeout::<_, ()>(proxy, "PositionPopup", &(coords.x, coords.y))
+                                .await
+                        {
+                            tracing::debug!(error = %err, "PositionPopup failed");
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, "GetPlacementSnapshot failed");
+                    }
                 }
             }
             let _ = event_tx.send(BridgeEvent::ShowPopupNow { show_token }).await;
+        }
+        BridgeCommand::OpenConfigureShortcut { parent_window } => {
+            let _ = portal_cmd_tx.send(PortalShortcutCmd::OpenConfigure { parent_window });
         }
         BridgeCommand::ActivateAndPaste { mime, bytes } => {
             let Some(proxy) = proxy else {
@@ -380,7 +499,8 @@ async fn handle_command(
                 return;
             };
             let _guard = suppressor.begin_suppression(DEFAULT_SUPPRESSION_COOLDOWN);
-            if let Err(err) = call_with_timeout::<_, ()>(proxy, "SetClipboard", &(mime, bytes)).await {
+            if let Err(err) = call_with_timeout::<_, ()>(proxy, "SetClipboard", &(mime, bytes)).await
+            {
                 tracing::warn!(error = %err, "SetClipboard failed");
                 return;
             }
@@ -495,48 +615,6 @@ async fn handle_clipboard_changed(
     }
 }
 
-async fn handle_toggle_requested(
-    msg: &zbus::Message,
-    event_tx: &async_channel::Sender<BridgeEvent>,
-) {
-    type ToggleArgs = (i32, i32, i32, i32, bool, i32, i32, i32, i32, i32, i32);
-    let Ok((
-        focused_x,
-        focused_y,
-        focused_w,
-        focused_h,
-        has_focused,
-        ptr_x,
-        ptr_y,
-        wa_x,
-        wa_y,
-        wa_w,
-        wa_h,
-    )) = msg.body().deserialize::<ToggleArgs>()
-    else {
-        tracing::debug!("ignoring malformed ToggleRequested signal");
-        return;
-    };
-
-    let snapshot = ToggleSnapshot {
-        focused_x,
-        focused_y,
-        focused_w,
-        focused_h,
-        has_focused,
-        ptr_x,
-        ptr_y,
-        wa_x,
-        wa_y,
-        wa_w,
-        wa_h,
-    };
-    let placement = placement_from_toggle(snapshot);
-    let _ = event_tx
-        .send(BridgeEvent::ToggleRequested { placement })
-        .await;
-}
-
 async fn next_optional_signal(
     stream: &mut Option<zbus::proxy::SignalStream<'_>>,
 ) -> Option<zbus::Message> {
@@ -549,9 +627,6 @@ async fn next_optional_signal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koe_copylite_core::{
-        toggle_message_tray_with_super_v, toggle_message_tray_without_super_v,
-    };
     use std::path::PathBuf;
 
     fn extension_bridge_source() -> String {
@@ -574,13 +649,12 @@ mod tests {
             "ReadClipboard",
             "SetClipboard",
             "SetConfig",
-            "RestoreSystemSuperV",
-            "GetSuperVStatus",
+            "GetPlacementSnapshot",
             "PositionPopup",
             "ActivatePreviousWindow",
             "PasteToPrevious",
         ];
-        let expected_signals = ["ClipboardChanged", "ToggleRequested"];
+        let expected_signals = ["ClipboardChanged"];
 
         for method in expected_methods {
             let needle = format!("<method name=\"{method}\">");
@@ -606,39 +680,47 @@ mod tests {
             );
         }
 
-        assert!(js.contains("removeSuperVFromBindings"));
-        assert!(js.contains("addSuperVToBindings"));
+        for removed in [
+            "RestoreSystemSuperV",
+            "GetSuperVStatus",
+            "ToggleRequested",
+            "takeover_super_v",
+            "restore_on_disable",
+            "grab_accelerator",
+            "ungrab_accelerator",
+            "allowKeybinding",
+            "toggle-message-tray",
+            "org.gnome.shell.keybindings",
+        ] {
+            assert!(
+                !js.contains(removed),
+                "clipboardBridge.js must not contain legacy shortcut hack {removed}"
+            );
+            assert!(
+                !BRIDGE_INTROSPECT_XML.contains(removed),
+                "Rust XML must not contain legacy shortcut hack {removed}"
+            );
+        }
+
         assert!(js.contains("isTerminalWmClass"));
+        assert!(js.contains("getPlacementSnapshot"));
 
         // Verify normalized XML block (arguments, types, directions) matches clipboardBridge.js.
-        let rust_iface = BRIDGE_INTROSPECT_XML
+        let rust_body = BRIDGE_INTROSPECT_XML
             .split_once("<method")
             .expect("rust xml methods")
-            .1;
-        let js_iface = js
+            .1
+            .split_once("</interface>")
+            .expect("rust xml end")
+            .0;
+        let js_body = js
             .split_once("<method")
             .expect("js xml methods")
             .1
             .split_once("</interface>")
             .expect("js xml end")
             .0;
-        let rust_body = rust_iface
-            .split_once("</interface>")
-            .expect("rust xml end")
-            .0;
-        assert_eq!(rust_body.trim(), js_iface.trim());
-    }
-
-    #[test]
-    fn super_v_toggle_list_helpers_remove_restore_and_are_idempotent() {
-        let initial = vec!["<Super>v".to_string(), "<Super>m".to_string()];
-        let removed = toggle_message_tray_without_super_v(&initial);
-        assert_eq!(removed, vec!["<Super>m".to_string()]);
-        assert_eq!(toggle_message_tray_without_super_v(&removed), removed);
-
-        let restored = toggle_message_tray_with_super_v(&removed);
-        assert_eq!(restored, vec!["<Super>v".to_string(), "<Super>m".to_string()]);
-        assert_eq!(toggle_message_tray_with_super_v(&restored), restored);
+        assert_eq!(rust_body.trim(), js_body.trim());
     }
 
     #[test]
@@ -697,19 +779,7 @@ mod tests {
 
     #[test]
     fn toggle_snapshot_converts_to_placement_input_and_coords() {
-        let focused = ToggleSnapshot {
-            focused_x: 100,
-            focused_y: 80,
-            focused_w: 800,
-            focused_h: 600,
-            has_focused: true,
-            ptr_x: 420,
-            ptr_y: 300,
-            wa_x: 0,
-            wa_y: 32,
-            wa_w: 1920,
-            wa_h: 1048,
-        };
+        let focused = ToggleSnapshot::from_tuple((100, 80, 800, 600, true, 420, 300, 0, 32, 1920, 1048));
         let input = placement_from_toggle(focused);
         assert_eq!(
             input.focused_window,

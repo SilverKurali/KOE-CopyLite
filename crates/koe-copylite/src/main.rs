@@ -11,7 +11,6 @@ use clap::Parser;
 use gtk4::{gio, glib, prelude::*};
 use koe_copylite_core::{
     ClipboardStore, ClipboardSuppressor, DEFAULT_MAX_UNPINNED, STANDALONE_BUS_NAME,
-    compute_popup_position,
 };
 use koe_copylite_ui::{ClipboardPopupWindow, PopupCallbacks};
 use libadwaita as adw;
@@ -24,11 +23,15 @@ const POPUP_TITLE: &str = "KOE-CopyLite";
 #[command(name = "koe-copylite", version, about = "Standalone Wayland clipboard history popup")]
 pub struct Cli {
     /// Start silently in the background without showing the popup
-    #[arg(long, conflicts_with = "quit")]
+    #[arg(long, conflicts_with_all = ["quit", "configure_shortcut"])]
     pub background: bool,
 
+    /// Open GNOME's native global shortcut configuration dialog
+    #[arg(long, conflicts_with_all = ["background", "quit"])]
+    pub configure_shortcut: bool,
+
     /// Ask a running koe-copylite instance to quit cleanly
-    #[arg(long, conflicts_with = "background")]
+    #[arg(long, conflicts_with_all = ["background", "configure_shortcut"])]
     pub quit: bool,
 }
 
@@ -63,6 +66,19 @@ impl AppRuntime {
         match self.store.list_grouped() {
             Ok(grouped) => self.popup.set_items(&grouped),
             Err(err) => tracing::warn!(error = %err, "failed to load clipboard history"),
+        }
+    }
+
+    fn toggle_popup(&self) {
+        if self.popup.is_visible() {
+            self.popup.hide_popup();
+        } else {
+            self.refresh_items();
+            let next_token = self.latest_show_token.get().wrapping_add(1);
+            self.latest_show_token.set(next_token);
+            let _ = self.cmd_tx.send(BridgeCommand::PreparePopupToggle {
+                show_token: next_token,
+            });
         }
     }
 }
@@ -101,7 +117,10 @@ fn main() -> ExitCode {
         .build();
 
     let runtime_slot: Rc<RefCell<Option<Rc<AppRuntime>>>> = Rc::new(RefCell::new(None));
-    let suppress_initial_activate = Rc::new(Cell::new(cli.background));
+    let worker_handle_slot: Rc<RefCell<Option<std::thread::JoinHandle<()>>>> =
+        Rc::new(RefCell::new(None));
+    let suppress_initial_activate = Rc::new(Cell::new(cli.background || cli.configure_shortcut));
+    let configure_on_start = Rc::new(Cell::new(cli.configure_shortcut));
     let startup_failed = Rc::new(Cell::new(false));
 
     {
@@ -122,6 +141,21 @@ fn main() -> ExitCode {
 
     {
         let runtime_slot = runtime_slot.clone();
+        let configure_action = gio::SimpleAction::new("configure-shortcut", None);
+        configure_action.connect_activate(move |_, _| {
+            if let Some(rt) = runtime_slot.borrow().as_ref() {
+                let _ = rt.cmd_tx.send(BridgeCommand::OpenConfigureShortcut {
+                    parent_window: String::new(),
+                });
+            }
+        });
+        app.add_action(&configure_action);
+    }
+
+    {
+        let runtime_slot = runtime_slot.clone();
+        let worker_handle_slot = worker_handle_slot.clone();
+        let configure_on_start = configure_on_start.clone();
         let startup_failed = startup_failed.clone();
         app.connect_startup(move |app| {
             let data_dir = resolve_data_dir();
@@ -137,7 +171,10 @@ fn main() -> ExitCode {
 
             let suppressor = ClipboardSuppressor::new();
             let (event_tx, event_rx) = async_channel::unbounded::<BridgeEvent>();
-            let cmd_tx = spawn_bridge_worker(store.clone(), suppressor, event_tx);
+            let initial_configure = configure_on_start.replace(false);
+            let (cmd_tx, worker_handle) =
+                spawn_bridge_worker(store.clone(), suppressor, event_tx, !initial_configure);
+            *worker_handle_slot.borrow_mut() = Some(worker_handle);
             let latest_show_token = Rc::new(Cell::new(0u64));
 
             // Populate weak slot after ClipboardPopupWindow::new returns so no Rc cycle exists.
@@ -227,6 +264,11 @@ fn main() -> ExitCode {
                 _hold_guard: hold_guard,
             });
             runtime.refresh_items();
+            if initial_configure {
+                let _ = runtime.cmd_tx.send(BridgeCommand::OpenConfigureShortcut {
+                    parent_window: String::new(),
+                });
+            }
             *runtime_slot.borrow_mut() = Some(runtime.clone());
 
             let rt_weak = Rc::downgrade(&runtime);
@@ -239,20 +281,8 @@ fn main() -> ExitCode {
                         BridgeEvent::HistoryChanged => {
                             rt.refresh_items();
                         }
-                        BridgeEvent::ToggleRequested { placement } => {
-                            if rt.popup.is_visible() {
-                                rt.popup.hide_popup();
-                            } else {
-                                rt.refresh_items();
-                                let coords = compute_popup_position(placement);
-                                let next_token = rt.latest_show_token.get().wrapping_add(1);
-                                rt.latest_show_token.set(next_token);
-                                let _ = rt.cmd_tx.send(BridgeCommand::PositionAndShow {
-                                    x: coords.x,
-                                    y: coords.y,
-                                    show_token: next_token,
-                                });
-                            }
+                        BridgeEvent::TogglePopupRequested => {
+                            rt.toggle_popup();
                         }
                         BridgeEvent::ShowPopupNow { show_token } => {
                             if show_token == rt.latest_show_token.get() {
@@ -275,12 +305,7 @@ fn main() -> ExitCode {
             let Some(rt) = runtime_slot.borrow().as_ref().cloned() else {
                 return;
             };
-            if rt.popup.is_visible() {
-                rt.popup.hide_popup();
-            } else {
-                rt.refresh_items();
-                rt.popup.show_popup();
-            }
+            rt.toggle_popup();
         });
     }
 
@@ -299,6 +324,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if cli.configure_shortcut && app.is_remote() {
+        app.activate_action("configure-shortcut", None);
+        if let Some(conn) = app.dbus_connection() {
+            let _ = conn.flush_sync(gio::Cancellable::NONE);
+        }
+        return ExitCode::SUCCESS;
+    }
+
     if cli.background && app.is_remote() {
         return ExitCode::SUCCESS;
     }
@@ -310,6 +343,9 @@ fn main() -> ExitCode {
     if let Some(rt) = runtime_slot.borrow().as_ref() {
         let _ = rt.cmd_tx.send(BridgeCommand::Shutdown);
     }
+    if let Some(handle) = worker_handle_slot.borrow_mut().take() {
+        let _ = handle.join();
+    }
     ExitCode::from(resolve_exit_status(exit_code, startup_failed.get()))
 }
 
@@ -318,22 +354,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_parses_default_background_and_quit() {
+    fn cli_parses_default_background_configure_and_quit() {
         let default = parse_cli(["koe-copylite"]).expect("default args should parse");
         assert!(!default.background);
+        assert!(!default.configure_shortcut);
         assert!(!default.quit);
 
         let bg = parse_cli(["koe-copylite", "--background"]).expect("--background should parse");
         assert!(bg.background);
+        assert!(!bg.configure_shortcut);
         assert!(!bg.quit);
+
+        let cfg = parse_cli(["koe-copylite", "--configure-shortcut"])
+            .expect("--configure-shortcut should parse");
+        assert!(!cfg.background);
+        assert!(cfg.configure_shortcut);
+        assert!(!cfg.quit);
 
         let quit = parse_cli(["koe-copylite", "--quit"]).expect("--quit should parse");
         assert!(!quit.background);
+        assert!(!quit.configure_shortcut);
         assert!(quit.quit);
 
         assert!(
             parse_cli(["koe-copylite", "--background", "--quit"]).is_err(),
             "--background and --quit must conflict"
+        );
+        assert!(
+            parse_cli(["koe-copylite", "--background", "--configure-shortcut"]).is_err(),
+            "--background and --configure-shortcut must conflict"
+        );
+        assert!(
+            parse_cli(["koe-copylite", "--configure-shortcut", "--quit"]).is_err(),
+            "--configure-shortcut and --quit must conflict"
         );
     }
 

@@ -7,8 +7,6 @@ pub const BRIDGE_INTERFACE: &str = "org.silverkurali.Koe.ClipboardBridge";
 
 pub const SENSITIVE_MIME_HINT: &str = "x-kde-passwordManagerHint";
 
-const SUPER_V_BINDING: &str = "<Super>v";
-
 const TERMINAL_WM_CLASSES: &[&str] = &[
     "org.gnome.ptyxis",
     "ptyxis",
@@ -32,24 +30,6 @@ const TERMINAL_WM_CLASSES: &[&str] = &[
 pub fn is_terminal_wm_class(wm_class: &str) -> bool {
     let normalized = wm_class.trim().to_ascii_lowercase();
     TERMINAL_WM_CLASSES.contains(&normalized.as_str())
-}
-
-pub fn toggle_message_tray_without_super_v(bindings: &[String]) -> Vec<String> {
-    bindings
-        .iter()
-        .filter(|b| !b.eq_ignore_ascii_case(SUPER_V_BINDING))
-        .cloned()
-        .collect()
-}
-
-pub fn toggle_message_tray_with_super_v(bindings: &[String]) -> Vec<String> {
-    if bindings.iter().any(|b| b.eq_ignore_ascii_case(SUPER_V_BINDING)) {
-        return bindings.to_vec();
-    }
-    let mut restored = Vec::with_capacity(bindings.len() + 1);
-    restored.push(SUPER_V_BINDING.to_string());
-    restored.extend(bindings.iter().cloned());
-    restored
 }
 
 #[cfg(test)]
@@ -99,35 +79,5 @@ mod tests {
                 "expected non-terminal for {wm_class}"
             );
         }
-    }
-
-    #[test]
-    fn toggle_message_tray_without_super_v_removes_and_preserves_order() {
-        let initial = vec![
-            "<Super>v".to_string(),
-            "<Super>m".to_string(),
-            "<Primary><Alt>v".to_string(),
-        ];
-        let once = toggle_message_tray_without_super_v(&initial);
-        assert_eq!(once, vec!["<Super>m", "<Primary><Alt>v"]);
-
-        let twice = toggle_message_tray_without_super_v(&once);
-        assert_eq!(twice, once);
-
-        let lower = vec!["<super>v".to_string(), "<Super>m".to_string()];
-        assert_eq!(toggle_message_tray_without_super_v(&lower), vec!["<Super>m"]);
-    }
-
-    #[test]
-    fn toggle_message_tray_with_super_v_prepends_and_is_idempotent() {
-        let without = vec!["<Super>m".to_string()];
-        let restored = toggle_message_tray_with_super_v(&without);
-        assert_eq!(restored, vec!["<Super>v", "<Super>m"]);
-
-        let again = toggle_message_tray_with_super_v(&restored);
-        assert_eq!(again, vec!["<Super>v", "<Super>m"]);
-
-        let already_lower = vec!["<super>v".to_string(), "<Super>m".to_string()];
-        assert_eq!(toggle_message_tray_with_super_v(&already_lower), already_lower);
     }
 }

@@ -3,21 +3,40 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+APP_ID="org.silverkurali.KoeCopyLite"
 EXT_UUID="koe-copylite@silverkurali.org"
 EXT_SRC="${REPO_ROOT}/packaging/gnome-extension/${EXT_UUID}"
 BIN_DIR="${HOME}/.local/bin"
 BIN_PATH="${BIN_DIR}/koe-copylite"
+APPS_DIR="${HOME}/.local/share/applications"
+DESKTOP_PATH="${APPS_DIR}/${APP_ID}.desktop"
 SERVICE_DIR="${HOME}/.config/systemd/user"
 SERVICE_NAME="koe-copylite.service"
 SERVICE_PATH="${SERVICE_DIR}/${SERVICE_NAME}"
-SCHEMA="org.gnome.shell.keybindings"
-KEY="toggle-message-tray"
 
 echo "==> Building koe-copylite (release)..."
 (cd "${REPO_ROOT}" && cargo build --release --bin koe-copylite)
 
 echo "==> Installing binary to ${BIN_PATH}"
 install -Dm755 "${REPO_ROOT}/target/release/koe-copylite" "${BIN_PATH}"
+
+echo "==> Installing desktop entry to ${DESKTOP_PATH}"
+mkdir -p "${APPS_DIR}"
+cat > "${DESKTOP_PATH}" <<EOF
+[Desktop Entry]
+Type=Application
+Name=KOE-CopyLite
+Comment=Standalone Wayland clipboard history popup
+Exec=${BIN_PATH}
+Icon=edit-paste
+Terminal=false
+NoDisplay=false
+Categories=Utility;
+StartupWMClass=${APP_ID}
+EOF
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${APPS_DIR}" >/dev/null 2>&1 || true
+fi
 
 echo "==> Installing systemd user service to ${SERVICE_PATH}"
 mkdir -p "${SERVICE_DIR}"
@@ -62,23 +81,6 @@ else
     cp -a "${EXT_SRC}/." "${EXT_DEST}/"
 fi
 
-if command -v gsettings >/dev/null 2>&1; then
-    echo "==> Removing <Super>v from ${SCHEMA} ${KEY} (preserving <Super>m)"
-    UPDATED_BINDINGS="$(python3 - "$(gsettings get "${SCHEMA}" "${KEY}")" <<'PY'
-import ast, sys
-
-raw = sys.argv[1].strip()
-if raw.startswith("@as"):
-    items = []
-else:
-    items = list(ast.literal_eval(raw))
-filtered = [b for b in items if str(b).lower() != "<super>v"]
-print("[" + ", ".join(repr(b) for b in filtered) + "]")
-PY
-)"
-    gsettings set "${SCHEMA}" "${KEY}" "${UPDATED_BINDINGS}"
-fi
-
 EXT_ACTIVE=0
 if command -v gnome-extensions >/dev/null 2>&1; then
     if gnome-extensions enable "${EXT_UUID}" >/dev/null 2>&1; then
@@ -98,6 +100,8 @@ fi
 
 echo ""
 echo "KOE-CopyLite installed successfully."
+echo "Global shortcuts use GNOME's official XDG Desktop Portal GlobalShortcuts v2."
+echo "Run 'koe-copylite --configure-shortcut' anytime to bind or change the shortcut in GNOME Settings."
 if [[ "${EXT_ACTIVE}" -eq 0 ]]; then
     echo "Note: Log out and log back in to GNOME Wayland so Shell loads ${EXT_UUID}, then run:"
     echo "  gnome-extensions enable ${EXT_UUID}"

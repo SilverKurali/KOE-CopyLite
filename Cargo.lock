@@ -954,13 +954,16 @@ name = "koe-copylite-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "futures-util",
  "image",
  "rusqlite",
  "serde",
  "sha2",
  "tempfile",
  "thiserror",
+ "tokio",
  "tracing",
+ "zbus",
 ]
 
 [[package]]
