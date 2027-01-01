@@ -39,6 +39,7 @@ jobs:
           ! rg -q 'async\s+(disable|destroy)\b' "${EXT_DIR}/"
           ! rg -q 'vertical:\s*true' "${EXT_DIR}/"
           ! rg -q 'global\.stage\.connect\(' "${EXT_DIR}/"
+          ! rg -q 'new\s+Gio\.BytesIcon\(' "${EXT_DIR}/"
           bash -n scripts/install.sh scripts/uninstall.sh
 
   fedora-build-and-test:
