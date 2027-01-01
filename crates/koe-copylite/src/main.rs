@@ -74,17 +74,28 @@ struct AppRuntime {
 }
 
 impl AppRuntime {
-    fn refresh_items(&self) -> Option<String> {
+    fn load_grouped(&self) -> Option<GroupedItems> {
         match self.store.list_grouped() {
-            Ok(grouped) => {
-                self.popup.set_items(&grouped);
-                serialize_grouped(&grouped)
-            }
+            Ok(grouped) => Some(grouped),
             Err(err) => {
                 tracing::warn!(error = %err, "failed to load clipboard history");
                 None
             }
         }
+    }
+
+    fn refresh_fallback_items(&self) {
+        if let Some(grouped) = self.load_grouped() {
+            self.popup.set_items(&grouped);
+        }
+    }
+
+    fn refresh_items(&self) -> Option<String> {
+        let grouped = self.load_grouped()?;
+        if self.popup.is_visible() {
+            self.popup.set_items(&grouped);
+        }
+        serialize_grouped(&grouped)
     }
 
     fn refresh_and_push_native(&self) {
@@ -360,6 +371,7 @@ fn main() -> ExitCode {
                         }
                         BridgeEvent::ShowPopupNow { show_token } => {
                             if show_token == rt.latest_show_token.get() {
+                                rt.refresh_fallback_items();
                                 rt.popup.show_popup();
                             }
                         }

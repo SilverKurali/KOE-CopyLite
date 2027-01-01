@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -99,10 +100,58 @@ pub fn needs_fresh_session_for_bind(has_session: bool, bind_attempted: bool) -> 
     !has_session || bind_attempted
 }
 
-fn startup_enable_cmd(initial_enabled: bool) -> Option<PortalShortcutCmd> {
+fn sanitize_marker_app_id(app_id: &str) -> String {
+    app_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn portal_bound_marker_path_in(state_root: &Path, app_id: &str) -> PathBuf {
+    state_root
+        .join("koe-copylite")
+        .join(format!("portal-bound-{}", sanitize_marker_app_id(app_id)))
+}
+
+fn default_portal_bound_marker_path(app_id: &str) -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return Some(portal_bound_marker_path_in(&PathBuf::from(xdg), app_id));
+    }
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+    Some(portal_bound_marker_path_in(
+        &PathBuf::from(home).join(".local/state"),
+        app_id,
+    ))
+}
+
+fn read_bound_marker(path: Option<&Path>) -> bool {
+    path.is_some_and(Path::is_file)
+}
+
+fn write_bound_marker(path: Option<&Path>, bound: bool) {
+    let Some(path) = path else {
+        return;
+    };
+    if bound {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, b"1\n");
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn startup_enable_cmd(initial_enabled: bool, previously_bound: bool) -> Option<PortalShortcutCmd> {
     initial_enabled.then_some(PortalShortcutCmd::SetEnabled {
         enabled: true,
-        prompt_bind_if_unregistered: false,
+        prompt_bind_if_unregistered: previously_bound,
     })
 }
 
@@ -205,6 +254,8 @@ struct PortalContext {
     session_handle: Option<OwnedObjectPath>,
     bind_attempted: bool,
     list_shortcuts_ok: bool,
+    bound_marker_path: Option<PathBuf>,
+    previously_bound: bool,
     state: PortalShortcutState,
 }
 
@@ -257,6 +308,9 @@ impl PortalContext {
         .and_then(Result::ok)
         .unwrap_or(1);
 
+        let bound_marker_path = default_portal_bound_marker_path(app_id);
+        let previously_bound = read_bound_marker(bound_marker_path.as_deref());
+
         Ok(Self {
             conn,
             proxy,
@@ -265,6 +319,8 @@ impl PortalContext {
             session_handle: None,
             bind_attempted: false,
             list_shortcuts_ok: false,
+            bound_marker_path,
+            previously_bound,
             state: PortalShortcutState {
                 session_active: false,
                 registered: false,
@@ -273,6 +329,15 @@ impl PortalContext {
                 error: None,
             },
         })
+    }
+
+    fn set_previously_bound(&mut self, bound: bool) {
+        if self.previously_bound != bound {
+            self.previously_bound = bound;
+            write_bound_marker(self.bound_marker_path.as_deref(), bound);
+        } else if bound && !read_bound_marker(self.bound_marker_path.as_deref()) {
+            write_bound_marker(self.bound_marker_path.as_deref(), true);
+        }
     }
 
     async fn subscribe_request(
@@ -622,7 +687,11 @@ async fn handle_enable(
         ctx.list_shortcuts_ok
     };
 
-    if should_prompt_bind_on_enable(prompt_bind_if_unregistered, list_ok, ctx.state.registered) {
+    if should_prompt_bind_on_enable(
+        prompt_bind_if_unregistered || ctx.previously_bound,
+        list_ok,
+        ctx.state.registered,
+    ) {
         match ctx.start_bind_shortcuts("", false).await {
             Ok(pending) => {
                 ctx.emit_state(event_tx);
@@ -681,7 +750,14 @@ fn finish_bind_shortcuts(
 ) {
     let outcome = result.and_then(|(code, results)| apply_bind_response(&mut ctx.state, code, &results));
     match outcome {
-        Ok(_) => ctx.emit_state(event_tx),
+        Ok(accepted) => {
+            if accepted {
+                ctx.set_previously_bound(ctx.state.registered);
+            } else if !ctx.state.registered {
+                ctx.set_previously_bound(false);
+            }
+            ctx.emit_state(event_tx);
+        }
         Err(err) => {
             let label = if from_configure {
                 "failed to open GlobalShortcuts configuration"
@@ -780,7 +856,7 @@ async fn run_portal_shortcuts_loop(
     if let Some(PortalShortcutCmd::SetEnabled {
         enabled: true,
         prompt_bind_if_unregistered,
-    }) = startup_enable_cmd(initial_enabled)
+    }) = startup_enable_cmd(initial_enabled, ctx.previously_bound)
     {
         pending_bind = handle_enable(&mut ctx, prompt_bind_if_unregistered, &event_tx).await;
     } else {
@@ -867,6 +943,7 @@ async fn run_portal_shortcuts_loop(
                         ctx.state.registered = registered;
                         ctx.state.trigger_description = trigger;
                         ctx.state.error = None;
+                        ctx.set_previously_bound(registered);
                         ctx.emit_state(&event_tx);
                     }
                 } else {
@@ -968,15 +1045,36 @@ mod tests {
     }
 
     #[test]
-    fn startup_enable_cmd_never_prompts_bind_dialog() {
-        assert_eq!(startup_enable_cmd(false), None);
+    fn startup_enable_cmd_rebinds_silently_only_when_previously_bound() {
+        assert_eq!(startup_enable_cmd(false, false), None);
+        assert_eq!(startup_enable_cmd(false, true), None);
         assert_eq!(
-            startup_enable_cmd(true),
+            startup_enable_cmd(true, false),
             Some(PortalShortcutCmd::SetEnabled {
                 enabled: true,
                 prompt_bind_if_unregistered: false,
             })
         );
+        assert_eq!(
+            startup_enable_cmd(true, true),
+            Some(PortalShortcutCmd::SetEnabled {
+                enabled: true,
+                prompt_bind_if_unregistered: true,
+            })
+        );
+    }
+
+    #[test]
+    fn bound_marker_roundtrip_creates_and_clears_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = portal_bound_marker_path_in(dir.path(), "org.silverkurali.Koe");
+        assert!(!read_bound_marker(Some(&path)));
+
+        write_bound_marker(Some(&path), true);
+        assert!(read_bound_marker(Some(&path)));
+
+        write_bound_marker(Some(&path), false);
+        assert!(!read_bound_marker(Some(&path)));
     }
 
     #[test]

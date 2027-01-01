@@ -13,7 +13,8 @@ export const DEFAULT_POPUP_TITLE = 'KOE-CopyLite';
 
 const MAX_CLIPBOARD_BYTES = 10 * 1024 * 1024;
 const MAX_READ_BYTES = MAX_CLIPBOARD_BYTES + 1;
-const PASTE_DELAY_MS = 70;
+const PASTE_DELAY_FOCUSED_MS = 20;
+const PASTE_DELAY_ACTIVATE_MS = 70;
 
 const TERMINAL_WM_CLASSES = new Set([
     'org.gnome.ptyxis',
@@ -186,6 +187,8 @@ export class ClipboardBridge {
         const currentFocus = global.display.get_focus_window();
         if (currentFocus && !matchesPopupWindow(currentFocus, this._popupWmClass, this._popupTitle))
             this._setPrevWindow(currentFocus);
+
+        this._ensureVirtualKeyboard();
     }
 
     setConfig({enabled} = {}) {
@@ -317,7 +320,8 @@ export class ClipboardBridge {
             this._clearPrevWindow();
             return {activated: false, isTerminal: false};
         }
-        win.activate(global.get_current_time());
+        if (global.display.get_focus_window() !== win)
+            win.activate(global.get_current_time());
         return {
             activated: true,
             isTerminal: isTerminalWmClass(win.get_wm_class?.() ?? ''),
@@ -334,7 +338,10 @@ export class ClipboardBridge {
             return false;
         }
 
-        if (global.display.get_focus_window() !== targetWin)
+        this._ensureVirtualKeyboard();
+
+        const alreadyFocused = global.display.get_focus_window() === targetWin;
+        if (!alreadyFocused)
             targetWin.activate(global.get_current_time());
 
         if (this._pasteTimeoutId !== 0) {
@@ -343,7 +350,8 @@ export class ClipboardBridge {
         }
 
         const useShift = Boolean(isTerminal);
-        this._pasteTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PASTE_DELAY_MS, () => {
+        const delayMs = alreadyFocused ? PASTE_DELAY_FOCUSED_MS : PASTE_DELAY_ACTIVATE_MS;
+        this._pasteTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
             this._pasteTimeoutId = 0;
             if (this._destroyed || !isWindowAlive(targetWin))
                 return GLib.SOURCE_REMOVE;
@@ -617,20 +625,25 @@ export class ClipboardBridge {
         );
     }
 
-    _emitPasteChord(useShift) {
+    _ensureVirtualKeyboard() {
+        if (this._virtualKeyboard || this._destroyed)
+            return this._virtualKeyboard;
         try {
-            if (!this._virtualKeyboard) {
-                const seat = global.stage.context.get_backend().get_default_seat();
-                this._virtualKeyboard = seat.create_virtual_device(
-                    Clutter.InputDeviceType.KEYBOARD_DEVICE
-                );
-            }
+            const seat = global.stage.context.get_backend().get_default_seat();
+            this._virtualKeyboard = seat.create_virtual_device(
+                Clutter.InputDeviceType.KEYBOARD_DEVICE
+            );
         } catch (err) {
-            console.error(`[KOE-CopyLite] Failed to create virtual keyboard: ${err.message}`);
-            return;
+            console.error(`[KOE-CopyLite] Failed to create virtual keyboard: ${err?.message ?? err}`);
+            this._virtualKeyboard = null;
         }
+        return this._virtualKeyboard;
+    }
 
-        const kb = this._virtualKeyboard;
+    _emitPasteChord(useShift) {
+        const kb = this._ensureVirtualKeyboard();
+        if (!kb)
+            return;
         const press = keyval => kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.PRESSED);
         const release = keyval => kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.RELEASED);
 

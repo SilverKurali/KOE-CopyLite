@@ -980,6 +980,7 @@ mod tests {
         let popup_js = extension_file_source("clipboardPopup.js");
         let bridge_js = extension_bridge_source();
         let ext_js = extension_file_source("extension.js");
+        let css = extension_file_source("stylesheet.css");
 
         for (name, src) in [
             ("clipboardPopup.js", &popup_js),
@@ -1001,6 +1002,18 @@ mod tests {
             "clipboardPopup.js must use Shell.ActionMode.POPUP modal grab"
         );
         assert!(
+            !popup_js.contains("global.stage.connect("),
+            "clipboardPopup.js must NOT attach modal events to global.stage (Mutter routes grab events only to the grabbed container)"
+        );
+        assert!(
+            popup_js.contains("Clutter.ClickGesture"),
+            "clipboardPopup.js must attach Clutter.ClickGesture to the grabbed container for outside click/touch dismissal"
+        );
+        assert!(
+            popup_js.contains("Clutter.KeyController"),
+            "clipboardPopup.js must attach Clutter.KeyController to the grabbed container on GNOME Shell 51"
+        );
+        assert!(
             popup_js.contains("St.SystemColorScheme.PREFER_DARK"),
             "clipboardPopup.js must treat DEFAULT and PREFER_LIGHT consistently by checking !== PREFER_DARK"
         );
@@ -1009,12 +1022,12 @@ mod tests {
             "clipboardPopup.js must account for HiDPI scale_factor when clamping work area"
         );
         assert!(
-            popup_js.contains("Clutter.EventType.TOUCH_BEGIN"),
-            "clipboardPopup.js must dismiss on outside touch events"
-        );
-        assert!(
             popup_js.contains("Main.overview.connect('showing'"),
             "clipboardPopup.js must dismiss when GNOME Overview opens"
+        );
+        assert!(
+            css.contains("width: 356px;") && css.contains("height: 420px;"),
+            "stylesheet.css must keep fixed Style B 356x420 popup dimensions across empty and non-empty states"
         );
     }
 
